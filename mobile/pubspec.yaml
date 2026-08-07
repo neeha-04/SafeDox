@@ -1,0 +1,39 @@
+name: safedox
+description: "SafeDox — Secure Mobile Document Sharing using Blockchain, IPFS and E2E Encryption"
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.6
+
+  # Secure on-device key storage (Android Keystore / iOS Keychain) — Module 1
+  flutter_secure_storage: ^9.2.2
+
+  # Ethereum interaction — Module 4 client half (only needed if you move
+  # transaction signing to the device; see contract_service.dart comments)
+  web3dart: ^2.7.3
+  http: ^1.2.2
+
+  # Document picking for the Upload screen
+  file_picker: ^8.1.2
+
+  # Crypto primitives for on-device ECIES unwrap + AES decrypt — Module 6
+  pointycastle: ^3.9.1
+  convert: ^3.1.1
+  crypto: ^3.0.5
+
+  # State handling
+  provider: ^6.1.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
