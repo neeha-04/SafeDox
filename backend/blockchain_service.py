@@ -39,7 +39,8 @@ class BlockchainService:
             "gasPrice": self.w3.eth.gas_price,
         })
         signed = self.w3.eth.account.sign_transaction(tx, private_key=self.private_key)
-        tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
+        raw_tx = getattr(signed, "raw_transaction", None) or signed.rawTransaction
+        tx_hash = self.w3.eth.send_raw_transaction(raw_tx)
         receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash)
         return tx_hash.hex(), receipt
 
