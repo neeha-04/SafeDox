@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SafeDox — Secure Document Sharing</title>
+<link rel="stylesheet" href="style.css" />
+<script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>🔒 SafeDox</h1>
+    <p class="tagline">Zero-trust document sharing — Blockchain · IPFS · End-to-End Encryption</p>
+  </header>
+
+  <main>
+    <!-- IDENTITY -->
+    <section class="card" id="identity-card">
+      <h2>1. Your Identity</h2>
+      <div id="no-identity">
+        <p>Generate a SafeDox identity for this browser (a keypair + Ethereum address).</p>
+        <button id="generate-btn">Generate Identity &amp; Register</button>
+      </div>
+      <div id="has-identity" class="hidden">
+        <p><strong>Address:</strong> <code id="my-address"></code>
+          <button class="copy-btn" data-copy-target="my-address">Copy</button>
+        </p>
+        <button id="reset-btn" class="secondary">Forget identity (start over)</button>
+      </div>
+      <p id="identity-status" class="status"></p>
+    </section>
+
+    <!-- SEND -->
+    <section class="card">
+      <h2>2. Send a Document</h2>
+      <form id="share-form">
+        <label>File <input type="file" id="file-input" required /></label>
+        <label>Receiver's SafeDox address
+          <input type="text" id="receiver-input" placeholder="0x..." required />
+        </label>
+        <label>View limit
+          <input type="number" id="view-limit-input" value="3" min="1" required />
+        </label>
+        <button type="submit">Send Securely</button>
+      </form>
+      <p id="share-status" class="status"></p>
+    </section>
+
+    <!-- RECEIVED -->
+    <section class="card">
+      <h2>3. Received Documents</h2>
+      <button id="refresh-received-btn" class="secondary">Refresh</button>
+      <ul id="received-list" class="doc-list"></ul>
+    </section>
+
+    <!-- SENT -->
+    <section class="card">
+      <h2>4. Sent Documents</h2>
+      <button id="refresh-sent-btn" class="secondary">Refresh</button>
+      <ul id="sent-list" class="doc-list"></ul>
+    </section>
+
+    <!-- VIEWER -->
+    <dialog id="viewer-dialog">
+      <h3>Decrypted Document</h3>
+      <div id="viewer-content"></div>
+      <button id="close-viewer-btn">Close</button>
+    </dialog>
+  </main>
+
+  <footer>
+    <p>SafeDox — VTU Project Phase I (BIC685), K S Institute of Technology</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
