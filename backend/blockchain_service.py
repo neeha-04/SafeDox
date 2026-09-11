@@ -1,0 +1,156 @@
+"""
+blockchain_service.py — SafeDox Phase 3: Blockchain Governance Layer
+
+Wraps Web3.py calls to the deployed SafeDox.sol contract on Sepolia.
+The backend holds ONE funded relayer wallet (RELAYER_PRIVATE_KEY) and signs
+every write transaction on behalf of whichever user's request it is
+handling — see the architecture note at the top of SafeDox.sol for why.
+
+Required environment variables (see .env.example):
+    SEPOLIA_RPC_URL        — e.g. an Alchemy or Infura Sepolia endpoint
+    CONTRACT_ADDRESS        — address SafeDox.sol was deployed to
+    RELAYER_PRIVATE_KEY     — private key of the backend's funded wallet
+"""
+
+import json
+import os
+import time
+from pathlib import Path
+
+from dotenv import load_dotenv
+from web3 import Web3
+
+load_dotenv()
+
+try:
+    # web3.py >= 7 renamed this middleware
+    from web3.middleware import ExtraDataToPOAMiddleware as POA_MIDDLEWARE
+except ImportError:  # web3.py 5.x/6.x
+    from web3.middleware import geth_poa_middleware as POA_MIDDLEWARE
+
+ABI_PATH = Path(__file__).parent.parent / "contracts" / "SafeDox_ABI.json"
+
+
+class BlockchainError(Exception):
+    pass
+
+
+class SafeDoxChain:
+    def __init__(self):
+        rpc_url = os.environ.get("SEPOLIA_RPC_URL")
+        contract_address = os.environ.get("CONTRACT_ADDRESS")
+        relayer_key = os.environ.get("RELAYER_PRIVATE_KEY")
+
+        if not all([rpc_url, contract_address, relayer_key]):
+            raise BlockchainError(
+                "SEPOLIA_RPC_URL, CONTRACT_ADDRESS, and RELAYER_PRIVATE_KEY "
+                "must all be set (see backend/.env.example)."
+            )
+
+        self.w3 = Web3(Web3.HTTPProvider(rpc_url))
+        # Sepolia is a PoA-derived testnet; this middleware handles its
+        # slightly different block header format.
+        self.w3.middleware_onion.inject(POA_MIDDLEWARE, layer=0)
+
+        if not self.w3.is_connected():
+            raise BlockchainError(f"Could not connect to RPC endpoint: {rpc_url}")
+
+        with open(ABI_PATH) as f:
+            abi = json.load(f)
+
+        self.contract = self.w3.eth.contract(
+            address=Web3.to_checksum_address(contract_address), abi=abi
+        )
+        self.relayer_account = self.w3.eth.account.from_key(relayer_key)
+
+    # -- internal helper --------------------------------------------------
+
+    def _send(self, fn):
+        """Signs and sends a contract write transaction using the relayer wallet."""
+        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address)
+        tx = fn.build_transaction(
+            {
+                "from": self.relayer_account.address,
+                "nonce": nonce,
+                "gas": 300_000,
+                "gasPrice": self.w3.eth.gas_price,
+            }
+        )
+        signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
+        tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
+        receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=180)
+        if receipt.status != 1:
+            raise BlockchainError(f"Transaction reverted: {tx_hash.hex()}")
+        return receipt
+
+    # -- public API ---------------------------------------------------------
+
+    def share_document(self, sender: str, receiver: str, cid: str, view_limit: int) -> int:
+        """Records a new shared document on-chain. Returns the assigned doc_id."""
+        fn = self.contract.functions.shareDocument(
+            Web3.to_checksum_address(sender),
+            Web3.to_checksum_address(receiver),
+            cid,
+            int(view_limit),
+        )
+        receipt = self._send(fn)
+        event = self.contract.events.DocumentShared().process_receipt(receipt)
+        if not event:
+            raise BlockchainError("DocumentShared event not found in receipt")
+        return event[0]["args"]["docId"]
+
+    def access_document(self, doc_id: int, requester: str) -> str:
+        """
+        Authorizes one view and decrements the on-chain counter.
+        Returns the CID to fetch from IPFS if access is granted; raises
+        BlockchainError (revert) if revoked/exhausted/unauthorized.
+        """
+        fn = self.contract.functions.accessDocument(int(doc_id), Web3.to_checksum_address(requester))
+        receipt = self._send(fn)
+        event = self.contract.events.DocumentAccessed().process_receipt(receipt)
+        info = self.get_document_info(doc_id)
+        if not event:
+            raise BlockchainError("DocumentAccessed event not found in receipt")
+        return info["cid"]
+
+    def revoke_document(self, doc_id: int, requester: str) -> None:
+        fn = self.contract.functions.revokeDocument(int(doc_id), Web3.to_checksum_address(requester))
+        self._send(fn)
+
+    def get_inbox(self, receiver: str) -> list[int]:
+        """Free (no gas) read of every doc_id addressed to `receiver`."""
+        return list(self.contract.functions.getInbox(Web3.to_checksum_address(receiver)).call())
+
+    def get_document_info(self, doc_id: int) -> dict:
+        """Free (no gas) read of a document's full on-chain metadata."""
+        cid, sender, receiver, view_limit, views_remaining, revoked, timestamp = (
+            self.contract.functions.getDocumentInfo(int(doc_id)).call()
+        )
+        return {
+            "doc_id": doc_id,
+            "cid": cid,
+            "sender": sender,
+            "receiver": receiver,
+            "view_limit": view_limit,
+            "views_remaining": views_remaining,
+            "revoked": revoked,
+            "timestamp": timestamp,
+        }
+
+    def can_access(self, doc_id: int, requester: str) -> bool:
+        return bool(
+            self.contract.functions.canAccess(int(doc_id), Web3.to_checksum_address(requester)).call()
+        )
+
+
+# Lazily-initialized singleton so importing this module doesn't require
+# env vars to already be set (useful for running app.py's other routes
+# / tests without a live RPC connection).
+_chain_instance: SafeDoxChain | None = None
+
+
+def get_chain() -> SafeDoxChain:
+    global _chain_instance
+    if _chain_instance is None:
+        _chain_instance = SafeDoxChain()
+    return _chain_instance
