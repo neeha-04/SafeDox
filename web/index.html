@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SafeDox</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div class="topbar">
+  <div class="wordmark"><span class="seal">S</span>SafeDox</div>
+  <div class="identity-chip" id="identity-chip" title="Click to copy your address">Loading identity…</div>
+</div>
+
+<div class="app">
+  <div class="tabs">
+    <button class="tab active" data-tab="inbox">Inbox</button>
+    <button class="tab" data-tab="send">Send a document</button>
+  </div>
+
+  <!-- INBOX -->
+  <div class="panel active" id="panel-inbox">
+    <h1>Documents shared with you</h1>
+    <p class="subtitle">Each one can be opened only as many times as its sender allowed. Once the count reaches zero, it's gone for good.</p>
+    <div id="inbox-content">
+      <div class="empty-state">Loading your inbox…</div>
+    </div>
+  </div>
+
+  <!-- SEND -->
+  <div class="panel" id="panel-send">
+    <h1>Send a document</h1>
+    <p class="subtitle">Encryption happens right here in your browser. Only the sealed result ever leaves this device.</p>
+
+    <div class="dropzone" id="dropzone">
+      Click to choose a file, or drag one here
+      <input type="file" id="file-input" style="display:none" />
+    </div>
+
+    <div class="field">
+      <label for="receiver-input">Receiver's SafeDox address</label>
+      <input type="text" id="receiver-input" placeholder="0x..." />
+    </div>
+
+    <div class="field">
+      <label>Maximum views before it locks forever</label>
+      <div class="stepper">
+        <button type="button" id="view-limit-minus">–</button>
+        <span class="count" id="view-limit-count">3</span>
+        <button type="button" id="view-limit-plus">+</button>
+      </div>
+      <p class="hint">Enforced by the smart contract — not even SafeDox can override it once set.</p>
+    </div>
+
+    <button class="primary" id="send-button">Encrypt &amp; send</button>
+    <div id="send-status"></div>
+  </div>
+</div>
+
+<!-- VIEW / CONFIRM MODAL -->
+<div class="modal-backdrop" id="view-modal">
+  <div class="modal">
+    <div id="view-modal-body"></div>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

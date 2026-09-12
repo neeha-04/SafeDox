@@ -1,0 +1,499 @@
+/* style.css — SafeDox web client
+   Design direction: a document vault, not a generic dashboard.
+   Deep ink-navy surfaces, a brass/seal-gold accent (a wax seal / vault
+   handle, not the common terracotta-on-cream or neon-on-black defaults),
+   a serif for headings (document/certificate gravity) paired with a
+   technical sans for UI text. Status reads through seal color, not badges.
+*/
+
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+
+:root {
+  --bg: #0e1420;
+  --surface: #161f2e;
+  --surface-raised: #1d2a3b;
+  --border: #2a3648;
+  --accent: #c9a227;
+  --accent-soft: rgba(201, 162, 39, 0.14);
+  --ok: #4c9a79;
+  --ok-soft: rgba(76, 154, 121, 0.14);
+  --danger: #c05a4c;
+  --danger-soft: rgba(192, 90, 76, 0.14);
+  --text: #ede8dc;
+  --text-muted: #8a93a6;
+  --serif: 'Source Serif 4', Georgia, serif;
+  --sans: 'IBM Plex Sans', system-ui, sans-serif;
+  --mono: 'IBM Plex Mono', 'SF Mono', Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  min-height: 100vh;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+a {
+  color: inherit;
+}
+
+/* -------------------------------------------------------------- */
+/* Top bar                                                         */
+/* -------------------------------------------------------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 32px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wordmark {
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wordmark .seal {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--serif);
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.identity-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.identity-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* -------------------------------------------------------------- */
+/* Layout                                                           */
+/* -------------------------------------------------------------- */
+
+.app {
+  flex: 1;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 40px 24px 80px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  width: fit-content;
+  margin-bottom: 32px;
+}
+
+.tab {
+  padding: 9px 20px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  font-family: var(--sans);
+}
+
+.tab.active {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.panel {
+  display: none;
+}
+
+.panel.active {
+  display: block;
+}
+
+h1 {
+  font-family: var(--serif);
+  font-size: 26px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+
+.subtitle {
+  color: var(--text-muted);
+  font-size: 14px;
+  margin: 0 0 28px;
+  max-width: 52ch;
+  line-height: 1.5;
+}
+
+/* -------------------------------------------------------------- */
+/* Document list (sealed envelopes)                                 */
+/* -------------------------------------------------------------- */
+
+.doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.doc-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.doc-card.clickable {
+  cursor: pointer;
+}
+
+.doc-card.clickable:hover {
+  border-color: var(--accent);
+}
+
+.seal-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--serif);
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.seal-icon.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1.5px solid var(--accent);
+}
+
+.seal-icon.exhausted {
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  border: 1.5px solid var(--border);
+}
+
+.seal-icon.revoked {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1.5px solid var(--danger);
+}
+
+.doc-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-title {
+  font-size: 14.5px;
+  font-weight: 500;
+  margin: 0 0 3px;
+}
+
+.doc-meta {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.doc-status {
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.doc-status.active {
+  color: var(--accent);
+}
+
+.doc-status.exhausted {
+  color: var(--text-muted);
+}
+
+.doc-status.revoked {
+  color: var(--danger);
+}
+
+.empty-state {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* -------------------------------------------------------------- */
+/* Send form                                                        */
+/* -------------------------------------------------------------- */
+
+.dropzone {
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  padding: 32px 20px;
+  text-align: center;
+  cursor: pointer;
+  margin-bottom: 20px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.dropzone:hover,
+.dropzone.dragover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.dropzone.has-file {
+  border-style: solid;
+  border-color: var(--ok);
+  color: var(--text);
+}
+
+label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.field {
+  margin-bottom: 22px;
+}
+
+input[type='text'] {
+  width: 100%;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+
+input[type='text']:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.stepper button {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.stepper button:hover {
+  border-color: var(--accent);
+}
+
+.stepper .count {
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 600;
+  min-width: 28px;
+  text-align: center;
+}
+
+.hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 10px;
+  line-height: 1.5;
+}
+
+button.primary {
+  width: 100%;
+  padding: 14px;
+  border-radius: 9px;
+  border: none;
+  background: var(--accent);
+  color: #1a1204;
+  font-family: var(--sans);
+  font-weight: 600;
+  font-size: 14.5px;
+  cursor: pointer;
+}
+
+button.primary:hover {
+  filter: brightness(1.08);
+}
+
+button.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* -------------------------------------------------------------- */
+/* Status cards + modal                                             */
+/* -------------------------------------------------------------- */
+
+.status-card {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  margin-top: 18px;
+  line-height: 1.5;
+}
+
+.status-card.info {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.status-card.ok {
+  background: var(--ok-soft);
+  border: 1px solid var(--ok);
+  color: var(--text);
+}
+
+.status-card.error {
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  color: var(--text);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 14, 0.72);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  padding: 20px;
+}
+
+.modal-backdrop.open {
+  display: flex;
+}
+
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px;
+  max-width: 440px;
+  width: 100%;
+}
+
+.modal h2 {
+  font-family: var(--serif);
+  font-size: 19px;
+  margin: 0 0 8px;
+}
+
+.modal p {
+  font-size: 13.5px;
+  color: var(--text-muted);
+  line-height: 1.55;
+  margin: 0 0 20px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+}
+
+button.secondary {
+  flex: 1;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--sans);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+button.secondary:hover {
+  border-color: var(--text-muted);
+  color: var(--text);
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .topbar {
+    padding: 16px 18px;
+  }
+  .app {
+    padding: 28px 16px 60px;
+  }
+}
