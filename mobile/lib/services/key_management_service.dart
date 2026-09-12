@@ -45,7 +45,7 @@ class KeyManagementService {
 
     // Uncompressed public key = 0x04 + 32-byte X + 32-byte Y (65 bytes total),
     // which is the format ECIES / eciespy expects.
-    final pubKeyBytes = privateKeyToPublic(credentials.privateKey);
+    final pubKeyBytes = privateKeyToPublic(credentials.privateKeyInt);
     final uncompressed = Uint8List.fromList([0x04, ...pubKeyBytes]);
     final publicKeyHex = hex.encode(uncompressed);
 

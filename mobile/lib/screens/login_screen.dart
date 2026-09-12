@@ -38,7 +38,10 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       final (address, publicKeyHex) = await _keyService.initialiseKeys();
-      await _api.register(address, publicKeyHex);
+      await _api.registerPublicKey(
+        address: address,
+        publicKey: publicKeyHex,
+      );
 
       if (!mounted) return;
       context.read<Session>().setInitialised(address, publicKeyHex);

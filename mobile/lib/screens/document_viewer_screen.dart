@@ -20,7 +20,6 @@ class DocumentViewerScreen extends StatefulWidget {
 
 class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   final _api = ApiService();
-  final _crypto = CryptoService();
   final _keys = KeyManagementService();
 
   bool _loading = true;
@@ -38,7 +37,12 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
       // Step 4: on-chain accessDocument() check-and-decrement (server-relayed
       // in this build — see blockchain_service.py's simplification note).
       // Step 5: fetch encrypted payload from IPFS.
-      final result = await _api.accessDocument(widget.documentId);
+      final keys = await _keys.initialiseKeys();
+
+      final result = await _api.accessDocument(
+        docId: widget.documentId,
+        requester: keys.$1,
+      );
 
       final ciphertext = base64.decode(result['ciphertext_b64']);
       final wrappedKey = base64.decode(result['wrapped_key_b64']);
@@ -60,13 +64,15 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
       // Step 7: load private key from secure storage (on-device only).
       final privateKey = await _keys.loadPrivateKeyForDecryption();
 
-      // Step 8: unwrap AES key via ECIES, decrypt via Fernet, verify HMAC.
-      final plaintext = _crypto.decryptDocument(
-        ciphertext: ciphertext,
-        wrappedKey: wrappedKey,
-        receiverPrivateKey: privateKey,
+      final aesKey = await CryptoService.unwrapAesKey(
+        wrappedKey,
+  '     0x${privateKey.toRadixString(16).padLeft(64, '0')}',
       );
 
+      final plaintext = CryptoService.decryptDocument(
+        ciphertext,
+        aesKey,
+      );
       setState(() {
         _plaintext = plaintext;
         _loading = false;
