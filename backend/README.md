@@ -66,6 +66,13 @@ the mobile app, so you can debug backend issues in isolation.
 See the module docstring at the top of `app.py` for the full list with
 request/response shapes.
 
+**New: username/password accounts** (`/api/auth/register`, `/api/auth/login`)
+sit on top of the existing address/public-key system — they don't replace
+it. See the docstring at the top of `database.py` for exactly what login
+does and doesn't guarantee (short version: it verifies who you are and
+looks up your on-chain address, but it never stores or returns your
+private key — that still only ever lives on whichever device generated it).
+
 ## Architecture note: why the backend holds a relayer wallet
 
 See the comment at the top of `contracts/SafeDox.sol` — in short, this

@@ -90,6 +90,54 @@ def register():
     return jsonify({"status": "registered", "address": address})
 
 
+@app.route("/api/auth/register", methods=["POST"])
+def auth_register():
+    """
+    Creates a username/password account bound to an address+public_key the
+    client already generated (client-side key generation is unchanged —
+    this endpoint never sees or handles private key material).
+    body: { "username": str, "password": str, "address": "0x...", "public_key": "0x..." }
+    """
+    data = request.get_json(silent=True) or {}
+    username = data.get("username")
+    password = data.get("password")
+    address = data.get("address")
+    public_key = data.get("public_key")
+
+    if not all([username, password, address, public_key]):
+        return error_response("'username', 'password', 'address', and 'public_key' are all required")
+
+    try:
+        database.create_account(username, password, address, public_key)
+    except database.AuthError as e:
+        return error_response(str(e), 409)
+
+    return jsonify({"status": "account created", "username": username, "address": address})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def auth_login():
+    """
+    Verifies username/password and returns the account's address + public
+    key. Does NOT return or restore a private key — see the module
+    docstring in database.py for what this does and doesn't guarantee.
+    body: { "username": str, "password": str }
+    """
+    data = request.get_json(silent=True) or {}
+    username = data.get("username")
+    password = data.get("password")
+
+    if not username or not password:
+        return error_response("Both 'username' and 'password' are required")
+
+    try:
+        account = database.verify_login(username, password)
+    except database.AuthError as e:
+        return error_response(str(e), 401)
+
+    return jsonify({"status": "logged in", "username": username, **account})
+
+
 @app.route("/api/public_key/<address>", methods=["GET"])
 def get_public_key(address):
     public_key = database.get_public_key(address)

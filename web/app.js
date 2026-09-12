@@ -6,36 +6,35 @@ import { Api, ApiError } from './api.js';
 
 const api = new Api('http://localhost:5000');
 
-let identity = null; // { address, publicKeyHex, privateKeyJwk }
+let identity = null; // { address, publicKeyHex, privateKeyJwk, username }
 
 // ---------------------------------------------------------------------
-// Bootstrap: load or create identity
+// Bootstrap: show the login/register gate, or skip straight to the app
+// if this browser already has a logged-in identity saved.
 // ---------------------------------------------------------------------
 
 async function bootstrap() {
-  let existing = await storage.loadIdentity();
+  const existing = await storage.loadIdentity();
 
-  if (!existing) {
-    const address = sdcrypto.generateAddress();
-    const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
-    existing = { address, publicKeyHex, privateKeyJwk };
-    await storage.saveIdentity(existing);
+  if (existing && existing.username) {
+    identity = existing;
+    await enterApp();
+  } else {
+    document.getElementById('auth-gate').style.display = 'block';
   }
+}
 
-  identity = existing;
-
-  try {
-    await api.registerPublicKey(identity.address, identity.publicKeyHex);
-  } catch (e) {
-    console.error('Failed to register public key:', e);
-  }
+async function enterApp() {
+  document.getElementById('auth-gate').style.display = 'none';
+  document.getElementById('main-app').style.display = 'block';
 
   const chip = document.getElementById('identity-chip');
-  chip.textContent = shorten(identity.address);
+  chip.style.display = 'flex';
+  chip.textContent = `${identity.username} · ${shorten(identity.address)}`;
   chip.onclick = () => {
     navigator.clipboard.writeText(identity.address);
-    chip.textContent = 'Copied!';
-    setTimeout(() => (chip.textContent = shorten(identity.address)), 1200);
+    chip.textContent = 'Address copied!';
+    setTimeout(() => (chip.textContent = `${identity.username} · ${shorten(identity.address)}`), 1200);
   };
 
   await loadInbox();
@@ -46,13 +45,132 @@ function shorten(address) {
 }
 
 // ---------------------------------------------------------------------
-// Tabs
+// Auth gate: tab switching between Log in / Create account
 // ---------------------------------------------------------------------
 
-document.querySelectorAll('.tab').forEach((tab) => {
+document.querySelectorAll('[data-authtab]').forEach((tab) => {
   tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+    document.querySelectorAll('[data-authtab]').forEach((t) => t.classList.remove('active'));
+    document.querySelectorAll('#auth-gate .panel').forEach((p) => p.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById(`authpanel-${tab.dataset.authtab}`).classList.add('active');
+  });
+});
+
+document.getElementById('register-button').addEventListener('click', async () => {
+  const statusEl = document.getElementById('register-status');
+  const username = document.getElementById('register-username').value.trim();
+  const password = document.getElementById('register-password').value;
+  const button = document.getElementById('register-button');
+
+  if (username.length < 3) {
+    statusEl.innerHTML = `<div class="status-card error">Username must be at least 3 characters.</div>`;
+    return;
+  }
+  if (password.length < 6) {
+    statusEl.innerHTML = `<div class="status-card error">Password must be at least 6 characters.</div>`;
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Generating your encryption keys on this device…</div>`;
+    const address = sdcrypto.generateAddress();
+    const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
+
+    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Creating your account…</div>`;
+    await api.registerAccount(username, password, address, publicKeyHex);
+
+    identity = { address, publicKeyHex, privateKeyJwk, username };
+    await storage.saveIdentity(identity);
+
+    await enterApp();
+  } catch (e) {
+    statusEl.innerHTML = `<div class="status-card error">${escapeHtml(e.message)}</div>`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('login-button').addEventListener('click', async () => {
+  const statusEl = document.getElementById('login-status');
+  const username = document.getElementById('login-username').value.trim();
+  const password = document.getElementById('login-password').value;
+  const button = document.getElementById('login-button');
+
+  if (!username || !password) {
+    statusEl.innerHTML = `<div class="status-card error">Enter both a username and password.</div>`;
+    return;
+  }
+
+  button.disabled = true;
+  try {
+    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Checking your credentials…</div>`;
+    const account = await api.login(username, password);
+
+    // Does THIS browser already hold the private key for this account?
+    const existing = await storage.loadIdentity();
+    if (existing && existing.address.toLowerCase() === account.address.toLowerCase()) {
+      // Same device that registered this account — just resume.
+      identity = { ...existing, username };
+      await storage.saveIdentity(identity);
+      await enterApp();
+      return;
+    }
+
+    // Credentials are correct, but this device has no matching private
+    // key (e.g. a brand-new browser/device). We cannot recover the old
+    // key — by design, it was never sent anywhere. Be upfront about it
+    // rather than silently failing or pretending nothing happened.
+    statusEl.innerHTML = `
+      <div class="status-card error">
+        Login verified, but this browser doesn't hold the encryption key for
+        this account (it was never stored anywhere but the original
+        device). Continuing will generate a NEW key for this device and
+        make it the active one going forward — documents already sent to
+        your old key will no longer be decryptable on this device.
+      </div>
+      <button class="secondary" style="width:100%;margin-top:10px" id="login-rekey-confirm">
+        Generate a new key for this device anyway
+      </button>
+    `;
+    document.getElementById('login-rekey-confirm').onclick = async () => {
+      statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Generating a new key for this device…</div>`;
+      const address = sdcrypto.generateAddress();
+      const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
+      await api.registerPublicKey(address, publicKeyHex);
+      identity = { address, publicKeyHex, privateKeyJwk, username };
+      await storage.saveIdentity(identity);
+      await enterApp();
+    };
+  } catch (e) {
+    statusEl.innerHTML = `<div class="status-card error">${escapeHtml(e.message)}</div>`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('logout-button').addEventListener('click', async () => {
+  if (!confirm('Log out and clear this device\'s saved key? You will need your password to log back in, and if this is the only device that ever held your key, previously sent documents may become permanently undecryptable here.')) {
+    return;
+  }
+  await storage.clearIdentity();
+  identity = null;
+  document.getElementById('main-app').style.display = 'none';
+  document.getElementById('identity-chip').style.display = 'none';
+  document.getElementById('login-username').value = '';
+  document.getElementById('login-password').value = '';
+  document.getElementById('auth-gate').style.display = 'block';
+});
+
+// ---------------------------------------------------------------------
+// Tabs (Inbox / Send, inside the main app)
+// ---------------------------------------------------------------------
+
+document.querySelectorAll('.tab[data-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab[data-tab]').forEach((t) => t.classList.remove('active'));
+    document.querySelectorAll('#main-app .panel').forEach((p) => p.classList.remove('active'));
     tab.classList.add('active');
     document.getElementById(`panel-${tab.dataset.tab}`).classList.add('active');
     if (tab.dataset.tab === 'inbox') loadInbox();

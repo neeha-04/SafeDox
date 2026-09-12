@@ -10,13 +10,54 @@
 
 <div class="topbar">
   <div class="wordmark"><span class="seal">S</span>SafeDox</div>
-  <div class="identity-chip" id="identity-chip" title="Click to copy your address">Loading identity…</div>
+  <div class="identity-chip" id="identity-chip" style="display:none" title="Click to copy your address">Loading identity…</div>
 </div>
 
-<div class="app">
+<!-- AUTH GATE -->
+<div class="app" id="auth-gate">
+  <div class="tabs">
+    <button class="tab active" data-authtab="login">Log in</button>
+    <button class="tab" data-authtab="register">Create account</button>
+  </div>
+
+  <div class="panel active" id="authpanel-login">
+    <h1>Welcome back</h1>
+    <p class="subtitle">Log in to reach the vault tied to your account on this device.</p>
+    <div class="field">
+      <label for="login-username">Username</label>
+      <input type="text" id="login-username" autocomplete="username" />
+    </div>
+    <div class="field">
+      <label for="login-password">Password</label>
+      <input type="password" id="login-password" autocomplete="current-password" />
+    </div>
+    <button class="primary" id="login-button">Log in</button>
+    <div id="login-status"></div>
+  </div>
+
+  <div class="panel" id="authpanel-register">
+    <h1>Create your vault</h1>
+    <p class="subtitle">Your encryption keys are generated right here in your browser and never leave this device — the account below is just how you'll log back in.</p>
+    <div class="field">
+      <label for="register-username">Username</label>
+      <input type="text" id="register-username" autocomplete="username" />
+    </div>
+    <div class="field">
+      <label for="register-password">Password</label>
+      <input type="password" id="register-password" autocomplete="new-password" />
+      <p class="hint">At least 6 characters.</p>
+    </div>
+    <button class="primary" id="register-button">Create account &amp; generate keys</button>
+    <div id="register-status"></div>
+  </div>
+</div>
+
+<!-- MAIN APP (hidden until logged in) -->
+<div class="app" id="main-app" style="display:none">
   <div class="tabs">
     <button class="tab active" data-tab="inbox">Inbox</button>
     <button class="tab" data-tab="send">Send a document</button>
+    <button class="tab" id="logout-button" style="margin-left:auto">Log out</button>
   </div>
 
   <!-- INBOX -->

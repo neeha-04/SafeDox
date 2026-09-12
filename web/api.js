@@ -37,6 +37,28 @@ export class Api {
     return this._handle(res);
   }
 
+  /** Creates a username/password account bound to an address+public key
+   * that was already generated client-side (see crypto.js). */
+  async registerAccount(username, password, address, publicKey) {
+    const res = await fetch(`${this.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, address, public_key: publicKey }),
+    });
+    return this._handle(res);
+  }
+
+  /** Verifies username/password. Returns { address, public_key } on success.
+   * Does NOT return a private key — see database.py's docstring. */
+  async login(username, password) {
+    const res = await fetch(`${this.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    return this._handle(res);
+  }
+
   async getPublicKey(address) {
     const res = await fetch(`${this.baseUrl}/api/public_key/${address}`);
     const data = await this._handle(res);

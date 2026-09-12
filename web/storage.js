@@ -28,11 +28,11 @@ function openDb() {
   });
 }
 
-export async function saveIdentity({ address, publicKeyHex, privateKeyJwk }) {
+export async function saveIdentity({ address, publicKeyHex, privateKeyJwk, username }) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put({ address, publicKeyHex, privateKeyJwk }, RECORD_KEY);
+    tx.objectStore(STORE_NAME).put({ address, publicKeyHex, privateKeyJwk, username }, RECORD_KEY);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
