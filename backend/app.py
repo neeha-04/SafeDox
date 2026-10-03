@@ -49,12 +49,19 @@ POST /api/revoke
 
 import base64
 import os
+import sys
+import threading
+import time
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 
 from dotenv import load_dotenv
 
 load_dotenv()  # reads .env in this directory, if present
 
-from flask import Flask, jsonify, request
+from pathlib import Path
+
+from flask import Flask, Response, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 import database
@@ -62,10 +69,54 @@ import ipfs_service
 from blockchain_service import BlockchainError, get_chain
 from ipfs_service import IPFSError
 
-app = Flask(__name__)
-CORS(app)  # allow the Flutter app (any origin) to call this API during development
+# Bump when the web client needs newer backend routes. The page compares this
+# against its own expected value and warns if the server is out of date.
+API_VERSION = 5
+
+WEB_DIR = Path(__file__).parent.parent / "web"
+
+app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
+CORS(app)  # still allows the Flutter app (a different origin) to call this API
+
+
+@app.route("/")
+def serve_frontend():
+    """Serves web/index.html — the backend now hosts the frontend too,
+    so the whole site is one deployment on one origin (no CORS needed
+    between them; the Flutter app still calls the /api/* routes as before)."""
+    return send_from_directory(app.static_folder, "index.html")
 
 database.init_db()
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    """Served with the right MIME type (some Windows setups guess wrong)."""
+    resp = send_from_directory(app.static_folder, "manifest.webmanifest", mimetype="application/manifest+json")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/sw.js")
+def service_worker():
+    """The service worker must be served from the site root, uncached."""
+    resp = send_from_directory(app.static_folder, "sw.js", mimetype="text/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    return resp
+
+
+@app.after_request
+def add_headers(resp: Response):
+    """No-cache on the web client files (the browser still revalidates with
+    ETags, so it's cheap) — updates apply on a normal refresh, no more
+    Ctrl+Shift+R. Plus a few standard hardening headers."""
+    if not request.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    return resp
 
 
 def error_response(message: str, status: int = 400):
@@ -74,7 +125,7 @@ def error_response(message: str, status: int = 400):
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    return jsonify({"status": "ok", "service": "SafeDox backend"})
+    return jsonify({"status": "ok", "service": "SafeDox backend", "api_version": API_VERSION})
 
 
 @app.route("/api/register", methods=["POST"])
@@ -86,7 +137,10 @@ def register():
     if not address or not public_key:
         return error_response("Both 'address' and 'public_key' are required")
 
-    database.register_user(address, public_key)
+    try:
+        database.register_user(address, public_key)
+    except database.AuthError as e:
+        return error_response(str(e), 403)
     return jsonify({"status": "registered", "address": address})
 
 
@@ -103,12 +157,13 @@ def auth_register():
     password = data.get("password")
     address = data.get("address")
     public_key = data.get("public_key")
+    key_backup = data.get("key_backup")
 
     if not all([username, password, address, public_key]):
         return error_response("'username', 'password', 'address', and 'public_key' are all required")
 
     try:
-        database.create_account(username, password, address, public_key)
+        database.create_account(username, password, address, public_key, key_backup)
     except database.AuthError as e:
         return error_response(str(e), 409)
 
@@ -138,6 +193,62 @@ def auth_login():
     return jsonify({"status": "logged in", "username": username, **account})
 
 
+@app.route("/api/auth/rekey", methods=["POST"])
+def auth_rekey():
+    """New device login: verify the password, then attach a freshly
+    generated public key to the SAME permanent address.
+    body: { "username": str, "password": str, "public_key": "0x..." }"""
+    data = request.get_json(silent=True) or {}
+    username = data.get("username")
+    password = data.get("password")
+    public_key = data.get("public_key")
+    if not all([username, password, public_key]):
+        return error_response("'username', 'password' and 'public_key' are required")
+    try:
+        account = database.rekey_account(username, password, public_key)
+    except database.AuthError as e:
+        return error_response(str(e), 401)
+    return jsonify({"status": "rekeyed", "username": username, **account})
+
+
+@app.route("/api/auth/change_password", methods=["POST"])
+def auth_change_password():
+    """body: { "username", "old_password", "new_password", "key_backup"? }"""
+    data = request.get_json(silent=True) or {}
+    if not all([data.get("username"), data.get("old_password"), data.get("new_password")]):
+        return error_response("'username', 'old_password' and 'new_password' are required")
+    try:
+        database.change_password(data["username"], data["old_password"], data["new_password"], data.get("key_backup"))
+    except database.AuthError as e:
+        return error_response(str(e), 401 if "Incorrect" in str(e) else 400)
+    return jsonify({"status": "password changed"})
+
+
+@app.route("/api/auth/backup", methods=["POST"])
+def auth_backup():
+    """Stores a password-encrypted copy of the user's private key (the blob
+    is encrypted in the browser; the server cannot read it).
+    body: { "username", "password", "key_backup" }"""
+    data = request.get_json(silent=True) or {}
+    if not all([data.get("username"), data.get("password"), data.get("key_backup")]):
+        return error_response("'username', 'password' and 'key_backup' are required")
+    try:
+        database.set_key_backup(data["username"], data["password"], data["key_backup"])
+    except database.AuthError as e:
+        return error_response(str(e), 401)
+    return jsonify({"status": "backed up"})
+
+
+@app.route("/api/user/<username>", methods=["GET"])
+def get_user(username):
+    """Resolve a username to its permanent address + public key, so people
+    send to 'alice' instead of a 0x address."""
+    user = database.get_user_by_username(username)
+    if not user:
+        return error_response(f"No user named '{username}'", 404)
+    return jsonify(user)
+
+
 @app.route("/api/public_key/<address>", methods=["GET"])
 def get_public_key(address):
     public_key = database.get_public_key(address)
@@ -156,6 +267,27 @@ def upload():
     sender = request.form.get("sender")
     receiver = request.form.get("receiver")
     view_limit = request.form.get("view_limit")
+    # View-only is the default. Download is allowed only if the sender
+    # explicitly sends allow_download=true.
+    allow_download = request.form.get("allow_download", "false").lower() == "true"
+
+    try:
+        expires_in = int(request.form.get("expires_in") or 0)
+    except ValueError:
+        return error_response("'expires_in' must be a number of seconds")
+    expires_at = int(time.time()) + min(expires_in, 365 * 86400) if expires_in > 0 else None
+
+    # Usernames are accepted in place of addresses.
+    if not receiver and request.form.get("receiver_username"):
+        user = database.get_user_by_username(request.form["receiver_username"])
+        if not user:
+            return error_response(f"No user named '{request.form['receiver_username']}'", 404)
+        receiver = user["address"]
+    if not sender and request.form.get("sender_username"):
+        user = database.get_user_by_username(request.form["sender_username"])
+        if not user:
+            return error_response("Unknown sender", 404)
+        sender = user["address"]
 
     missing = [
         name
@@ -187,22 +319,104 @@ def upload():
     try:
         chain = get_chain()
         doc_id = chain.share_document(sender=sender, receiver=receiver, cid=cid, view_limit=view_limit)
+        _inbox_cache.pop(receiver.lower(), None)
     except BlockchainError as e:
         return error_response(f"Blockchain write failed: {e}", 502)
 
-    database.save_wrapped_key(doc_id, wrapped_key_b64, filename=ciphertext_file.filename or "")
+    database.save_wrapped_key(
+        doc_id, wrapped_key_b64, filename=ciphertext_file.filename or "", allow_download=allow_download,
+        sender=sender, receiver=receiver, expires_at=expires_at,
+    )
 
-    return jsonify({"doc_id": doc_id, "cid": cid, "view_limit": view_limit})
+    return jsonify({"doc_id": doc_id, "cid": cid, "view_limit": view_limit, "allow_download": allow_download, "expires_at": expires_at})
+
+
+# Short-lived in-memory cache. Every chain read is a network round-trip to the
+# RPC node (often 1-3 s on a free Sepolia endpoint), so repeated page loads
+# were slow. Document info changes only on access/revoke, and we drop the
+# affected entries whenever WE change something, so 20 s of staleness at most
+# applies to changes made elsewhere. Access checks always read fresh.
+_CACHE_TTL = 20
+_info_cache: dict = {}
+_inbox_cache: dict = {}
+
+
+def _cached_info(chain, doc_id):
+    hit = _info_cache.get(doc_id)
+    if hit and time.time() - hit[0] < _CACHE_TTL:
+        return dict(hit[1])
+    info = chain.get_document_info(doc_id)
+    _info_cache[doc_id] = (time.time(), info)
+    return dict(info)
+
+
+def _cached_inbox(chain, address):
+    key = address.lower()
+    hit = _inbox_cache.get(key)
+    if hit and time.time() - hit[0] < _CACHE_TTL:
+        return list(hit[1])
+    ids = chain.get_inbox(address)
+    _inbox_cache[key] = (time.time(), ids)
+    return list(ids)
+
+
+def _warm_up():
+    """Opens the RPC connection at startup so the first page load isn't the one paying for it."""
+    try:
+        get_chain()
+    except Exception:
+        pass  # surfaces properly on the first real request
+
+
+threading.Thread(target=_warm_up, daemon=True).start()
+
+
+def _read_docs(chain, doc_ids):
+    """Reads on-chain info for many documents in parallel. Each read is a
+    network round-trip to the RPC node, so doing them one by one made the
+    inbox crawl."""
+    if not doc_ids:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(doc_ids))) as pool:
+        return list(pool.map(lambda i: _cached_info(chain, i), doc_ids))
+
+
+@app.route("/api/sent/<address>", methods=["GET"])
+def sent(address):
+    """Documents this address has sent, with live on-chain status."""
+    doc_ids = database.get_sent_doc_ids(address)
+    try:
+        documents = _read_docs(get_chain(), doc_ids)
+    except BlockchainError as e:
+        return error_response(f"Blockchain read failed: {e}", 502)
+    names = database.usernames_for_addresses([d["receiver"] for d in documents])
+    meta = database.get_doc_meta(doc_ids)
+    for d in documents:
+        d["receiver_username"] = names.get(d["receiver"].lower())
+        m = meta.get(d["doc_id"], {})
+        d["filename"] = m.get("filename", "")
+        d["allow_download"] = m.get("allow_download", False)
+        d["expires_at"] = m.get("expires_at")
+    return jsonify({"address": address, "documents": documents})
 
 
 @app.route("/api/inbox/<address>", methods=["GET"])
 def inbox(address):
     try:
         chain = get_chain()
-        doc_ids = chain.get_inbox(address)
-        documents = [chain.get_document_info(doc_id) for doc_id in doc_ids]
+        doc_ids = _cached_inbox(chain, address)
+        documents = _read_docs(chain, doc_ids)
     except BlockchainError as e:
         return error_response(f"Blockchain read failed: {e}", 502)
+
+    names = database.usernames_for_addresses([d["sender"] for d in documents])
+    meta = database.get_doc_meta([d["doc_id"] for d in documents])
+    for d in documents:
+        d["sender_username"] = names.get(d["sender"].lower())
+        m = meta.get(d["doc_id"], {})
+        d["filename"] = m.get("filename", "")
+        d["allow_download"] = m.get("allow_download", False)
+        d["expires_at"] = m.get("expires_at")
 
     return jsonify({"address": address, "documents": documents})
 
@@ -215,6 +429,12 @@ def access():
 
     if doc_id is None or not requester:
         return error_response("Both 'doc_id' and 'requester' are required")
+
+    # Expiry is enforced by this server (not by the contract): refuse before
+    # touching the chain, so no view is consumed.
+    early = database.get_wrapped_key(int(doc_id))
+    if early and early.get("expires_at") and time.time() > early["expires_at"]:
+        return error_response("Access denied: this document has expired", 403)
 
     try:
         chain = get_chain()
@@ -271,6 +491,7 @@ def access():
     # and the wrapped key exists locally — do we actually spend the view.
     try:
         chain.access_document(doc_id=int(doc_id), requester=requester)
+        _info_cache.pop(int(doc_id), None)
         updated_info = chain.get_document_info(int(doc_id))
     except BlockchainError as e:
         return error_response(f"Access denied: {e}", 403)
@@ -282,6 +503,7 @@ def access():
             "ciphertext_b64": base64.b64encode(ciphertext_bytes).decode(),
             "wrapped_key_b64": wrapped["wrapped_key"],
             "filename": wrapped["filename"],
+            "allow_download": wrapped["allow_download"],
             "views_remaining": updated_info["views_remaining"],
         }
     )
@@ -299,12 +521,49 @@ def revoke():
     try:
         chain = get_chain()
         chain.revoke_document(doc_id=int(doc_id), requester=requester)
+        _info_cache.pop(int(doc_id), None)
     except BlockchainError as e:
         return error_response(f"Revoke failed: {e}", 403)
 
     return jsonify({"status": "revoked", "doc_id": int(doc_id)})
 
 
+def _find_chrome():
+    """Returns a path to Chrome if we can find one, else None."""
+    candidates = []
+    if sys.platform.startswith("win"):
+        for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"), os.environ.get("LOCALAPPDATA")):
+            if base:
+                candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates.append("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    else:
+        candidates += ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+    return next((c for c in candidates if os.path.exists(c)), None)
+
+
+def open_in_chrome(url: str) -> None:
+    """Opens `url` in Chrome; falls back to the default browser if Chrome
+    isn't installed in a standard location."""
+    chrome = _find_chrome()
+    if chrome:
+        webbrowser.register("safedox-chrome", None, webbrowser.BackgroundBrowser(chrome))
+        if webbrowser.get("safedox-chrome").open(url):
+            return
+    webbrowser.open(url)
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    debug = os.environ.get("FLASK_DEBUG", "0") == "1"
+
+    # Open the site automatically for local runs. Skipped when:
+    #  - running on a host like Render (PORT is injected there, and gunicorn
+    #    never runs this block anyway), or NO_BROWSER=1 is set;
+    #  - this is the Flask debug reloader's parent process (so you don't
+    #    get two tabs on every code change).
+    if os.environ.get("NO_BROWSER") != "1" and (not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true"):
+        threading.Timer(1.2, open_in_chrome, args=(f"http://localhost:{port}",)).start()
+
+    print(f"SafeDox backend (API v{API_VERSION}) starting on http://localhost:{port}")
+    app.run(host="0.0.0.0", port=port, debug=debug)

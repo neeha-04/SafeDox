@@ -229,3 +229,40 @@ export function base64ToBytes(base64) {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+
+// ---------------------------------------------------------------------
+// Key backup: the private key, encrypted with a key derived from the
+// user's password (PBKDF2 → AES-256-GCM). Encrypted here in the browser;
+// the server only ever stores the opaque blob and can't read it.
+// ---------------------------------------------------------------------
+
+const BACKUP_ITERATIONS = 310000;
+
+async function deriveBackupKey(password, salt, iterations) {
+  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+export async function encryptKeyBackup(privateKeyJwk, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(password, salt, BACKUP_ITERATIONS);
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(privateKeyJwk))),
+  );
+  return JSON.stringify({ v: 1, iter: BACKUP_ITERATIONS, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ct: bytesToBase64(ct) });
+}
+
+/** Returns the private key JWK, or throws if the password is wrong. */
+export async function decryptKeyBackup(blob, password) {
+  const b = JSON.parse(blob);
+  const key = await deriveBackupKey(password, base64ToBytes(b.salt), b.iter);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(b.iv) }, key, base64ToBytes(b.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}

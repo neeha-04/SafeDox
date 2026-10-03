@@ -35,12 +35,19 @@ backend/README.md's "Known limitations" section for how the web client
 handles this case.
 """
 
+import os
+import re
 import sqlite3
 from pathlib import Path
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-DB_PATH = Path(__file__).parent / "safedox.db"
+# In dev this is just backend/safedox.db, same as before. In production,
+# set DB_PATH to a file on a mounted persistent disk (see render.yaml) so
+# the database survives restarts/redeploys instead of living on the
+# container's ephemeral filesystem.
+DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).parent / "safedox.db"))
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
 def get_connection() -> sqlite3.Connection:
@@ -76,6 +83,16 @@ def init_db() -> None:
         conn.execute("ALTER TABLE users ADD COLUMN username TEXT")
     if "password_hash" not in existing_columns:
         conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+    wk_columns = {row["name"] for row in conn.execute("PRAGMA table_info(wrapped_keys)")}
+    if "allow_download" not in wk_columns:
+        # 0 = view-only (the default, always). Only the sender can set 1.
+        conn.execute("ALTER TABLE wrapped_keys ADD COLUMN allow_download INTEGER NOT NULL DEFAULT 0")
+    if "key_backup" not in existing_columns:
+        # Password-encrypted copy of the user's private key. The server can't read it.
+        conn.execute("ALTER TABLE users ADD COLUMN key_backup TEXT")
+    for col, ddl in (("sender", "TEXT"), ("receiver", "TEXT"), ("expires_at", "INTEGER")):
+        if col not in wk_columns:
+            conn.execute(f"ALTER TABLE wrapped_keys ADD COLUMN {col} {ddl}")
     conn.commit()
     conn.close()
 
@@ -85,6 +102,14 @@ def register_user(address: str, public_key: str) -> None:
     behavior — this is what the crypto layer calls automatically on every
     app launch, independent of whether the user has an account/password)."""
     conn = get_connection()
+    row = conn.execute(
+        "SELECT password_hash FROM users WHERE address = ?", (address.lower(),)
+    ).fetchone()
+    if row and row["password_hash"]:
+        # An account owns this address; its key may only be changed through
+        # the authenticated /api/auth/rekey route, never anonymously.
+        conn.close()
+        raise AuthError("This address belongs to an account. Log in to change its key.")
     conn.execute(
         "INSERT INTO users (address, public_key) VALUES (?, ?) "
         "ON CONFLICT(address) DO UPDATE SET public_key = excluded.public_key",
@@ -105,37 +130,121 @@ class AuthError(Exception):
     pass
 
 
-def create_account(username: str, password: str, address: str, public_key: str) -> None:
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,30}$")
+
+
+def create_account(username: str, password: str, address: str, public_key: str, key_backup: str | None = None) -> None:
     """
-    Creates a new username/password account bound to an existing on-chain
-    address + public key (the address/public key should already have been
-    generated client-side and passed in here — this function does NOT
-    generate keys itself, since it never touches private key material).
+    Creates a new username/password account bound to an address + public
+    key the client generated. The address is permanent: it is fixed here
+    and never changes for the life of the account. Usernames are unique
+    case-insensitively ("Alice" and "alice" are the same person).
     """
-    username = username.strip()
-    if not username or len(username) < 3:
-        raise AuthError("Username must be at least 3 characters.")
-    if not password or len(password) < 6:
-        raise AuthError("Password must be at least 6 characters.")
+    username = (username or "").strip()
+    if not USERNAME_RE.match(username):
+        raise AuthError("Username must be 3-30 characters: letters, numbers, dot, dash or underscore.")
+    if not password or len(password) < 8:
+        raise AuthError("Password must be at least 8 characters.")
 
     conn = get_connection()
-    existing_username = conn.execute(
-        "SELECT address FROM users WHERE username = ?", (username,)
-    ).fetchone()
-    if existing_username:
+    if conn.execute("SELECT 1 FROM users WHERE lower(username) = lower(?)", (username,)).fetchone():
         conn.close()
         raise AuthError(f"Username '{username}' is already taken.")
 
-    password_hash = generate_password_hash(password)
+    owner = conn.execute(
+        "SELECT password_hash FROM users WHERE address = ?", (address.lower(),)
+    ).fetchone()
+    if owner and owner["password_hash"]:
+        conn.close()
+        raise AuthError("That address already belongs to another account.")
+
     conn.execute(
-        "INSERT INTO users (address, public_key, username, password_hash) VALUES (?, ?, ?, ?) "
+        "INSERT INTO users (address, public_key, username, password_hash, key_backup) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(address) DO UPDATE SET "
         "public_key = excluded.public_key, username = excluded.username, "
-        "password_hash = excluded.password_hash",
-        (address.lower(), public_key, username, password_hash),
+        "password_hash = excluded.password_hash, key_backup = excluded.key_backup",
+        (address.lower(), public_key, username, generate_password_hash(password), key_backup),
     )
     conn.commit()
     conn.close()
+
+
+def rekey_account(username: str, password: str, public_key: str) -> dict:
+    """
+    For logging in on a new device that has no private key: after the
+    password is verified, swap in a new public key but KEEP the same
+    permanent address. Documents encrypted to the old key can't be opened
+    with the new one (the old private key is gone), but the user's
+    identity - username and address - stays the same for everyone else.
+    """
+    account = verify_login(username, password)
+    conn = get_connection()
+    conn.execute(
+        "UPDATE users SET public_key = ?, key_backup = NULL WHERE address = ?",
+        (public_key, account["address"]),
+    )
+    conn.commit()
+    conn.close()
+    return {"address": account["address"], "public_key": public_key}
+
+
+def change_password(username: str, old_password: str, new_password: str, key_backup: str | None = None) -> None:
+    """Changes the password after verifying the old one. If the account has a
+    password-encrypted key backup, the client must send a re-encrypted blob
+    (key_backup); otherwise the stale backup is dropped so it can't be
+    restored with a password that no longer exists."""
+    account = verify_login(username, old_password)
+    if not new_password or len(new_password) < 8:
+        raise AuthError("New password must be at least 8 characters.")
+    if new_password == old_password:
+        raise AuthError("New password must be different from the current one.")
+    conn = get_connection()
+    conn.execute(
+        "UPDATE users SET password_hash = ?, key_backup = ? WHERE address = ?",
+        (generate_password_hash(new_password), key_backup, account["address"]),
+    )
+    conn.commit()
+    conn.close()
+
+
+def set_key_backup(username: str, password: str, key_backup: str) -> None:
+    """Stores the password-encrypted key blob after re-verifying the password."""
+    account = verify_login(username, password)
+    conn = get_connection()
+    conn.execute("UPDATE users SET key_backup = ? WHERE address = ?", (key_backup, account["address"]))
+    conn.commit()
+    conn.close()
+
+
+def get_user_by_username(username: str) -> dict | None:
+    """Looks up a user by username (case-insensitive) so senders can type
+    a name instead of a 0x address."""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT username, address, public_key, (key_backup IS NOT NULL) AS has_backup FROM users WHERE lower(username) = lower(?)",
+        ((username or "").strip(),),
+    ).fetchone()
+    conn.close()
+    if not row:
+        return None
+    d = dict(row)
+    d["has_backup"] = bool(d["has_backup"])
+    return d
+
+
+def usernames_for_addresses(addresses: list[str]) -> dict:
+    """{lowercase address: username} for every address that has an account."""
+    addresses = list({a.lower() for a in addresses})
+    if not addresses:
+        return {}
+    conn = get_connection()
+    marks = ",".join("?" * len(addresses))
+    rows = conn.execute(
+        f"SELECT address, username FROM users WHERE address IN ({marks}) AND username IS NOT NULL",
+        addresses,
+    ).fetchall()
+    conn.close()
+    return {r["address"]: r["username"] for r in rows}
 
 
 def verify_login(username: str, password: str) -> dict:
@@ -148,7 +257,7 @@ def verify_login(username: str, password: str) -> dict:
     """
     conn = get_connection()
     row = conn.execute(
-        "SELECT address, public_key, password_hash FROM users WHERE username = ?",
+        "SELECT address, public_key, password_hash, username, key_backup FROM users WHERE lower(username) = lower(?)",
         (username.strip(),),
     ).fetchone()
     conn.close()
@@ -156,14 +265,16 @@ def verify_login(username: str, password: str) -> dict:
     if not row or not row["password_hash"] or not check_password_hash(row["password_hash"], password):
         raise AuthError("Incorrect username or password.")
 
-    return {"address": row["address"], "public_key": row["public_key"]}
+    return {"address": row["address"], "public_key": row["public_key"], "username": row["username"], "key_backup": row["key_backup"]}
 
 
-def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "") -> None:
+def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allow_download: bool = False,
+                     sender: str = "", receiver: str = "", expires_at: int | None = None) -> None:
     conn = get_connection()
     conn.execute(
-        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename) VALUES (?, ?, ?)",
-        (doc_id, wrapped_key_b64, filename),
+        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at),
     )
     conn.commit()
     conn.close()
@@ -172,9 +283,41 @@ def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "") -> N
 def get_wrapped_key(doc_id: int) -> dict | None:
     conn = get_connection()
     row = conn.execute(
-        "SELECT wrapped_key, filename FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
+        "SELECT wrapped_key, filename, allow_download, expires_at FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
     ).fetchone()
     conn.close()
     if not row:
         return None
-    return {"wrapped_key": row["wrapped_key"], "filename": row["filename"]}
+    return {
+        "wrapped_key": row["wrapped_key"],
+        "filename": row["filename"],
+        "allow_download": bool(row["allow_download"]),
+        "expires_at": row["expires_at"],
+    }
+
+
+def get_doc_meta(doc_ids: list[int]) -> dict:
+    """{doc_id: {filename, allow_download, expires_at}} - used to enrich lists."""
+    if not doc_ids:
+        return {}
+    conn = get_connection()
+    marks = ",".join("?" * len(doc_ids))
+    rows = conn.execute(
+        f"SELECT doc_id, filename, allow_download, expires_at FROM wrapped_keys WHERE doc_id IN ({marks})",
+        list(doc_ids),
+    ).fetchall()
+    conn.close()
+    return {
+        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"]}
+        for r in rows
+    }
+
+
+def get_sent_doc_ids(sender_address: str) -> list[int]:
+    """doc_ids this address has sent (the contract can only look up by receiver)."""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT doc_id FROM wrapped_keys WHERE sender = ? ORDER BY doc_id DESC", (sender_address.lower(),)
+    ).fetchall()
+    conn.close()
+    return [r["doc_id"] for r in rows]

@@ -2,50 +2,261 @@
 
 import * as sdcrypto from './crypto.js';
 import * as storage from './storage.js';
-import { Api, ApiError } from './api.js';
+import { Api } from './api.js';
+import { ico, hydrateIcons } from './icons.js';
+import { renderAbout } from './about.js';
+import { initPwa, onInstallState, promptInstall } from './pwa.js';
 
-const api = new Api('http://localhost:5000');
-
+const api = new Api(); // same origin — see api.js
 let identity = null; // { address, publicKeyHex, privateKeyJwk, username }
 
+const $ = (id) => document.getElementById(id);
+
 // ---------------------------------------------------------------------
-// Bootstrap: show the login/register gate, or skip straight to the app
-// if this browser already has a logged-in identity saved.
+// Icons (inline SVG, so no extra requests)
 // ---------------------------------------------------------------------
 
-async function bootstrap() {
-  const existing = await storage.loadIdentity();
 
-  if (existing && existing.username) {
-    identity = existing;
-    await enterApp();
-  } else {
-    document.getElementById('auth-gate').style.display = 'block';
-  }
+// ---------------------------------------------------------------------
+// Password fields: show/hide toggle + strength checker
+// ---------------------------------------------------------------------
+
+/** Wraps every password input under `root` with an eye button that toggles visibility. */
+function enhancePasswordInputs(root = document) {
+  root.querySelectorAll('input[type="password"]').forEach((input) => {
+    if (input.dataset.pw) return;
+    input.dataset.pw = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'pw-wrap';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-toggle';
+    btn.setAttribute('aria-label', 'Show password');
+    btn.innerHTML = ico('eye');
+    btn.onclick = () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.innerHTML = ico(show ? 'eyeoff' : 'eye');
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      input.focus();
+    };
+    wrap.appendChild(btn);
+  });
 }
 
-async function enterApp() {
-  document.getElementById('auth-gate').style.display = 'none';
-  document.getElementById('main-app').style.display = 'block';
+const COMMON_PASSWORDS = ['password', 'password1', '12345678', '123456789', 'qwerty123', 'qwertyuiop', 'iloveyou', 'admin123', 'welcome1', 'letmein1', 'abc12345', 'password123', '11111111', '00000000'];
 
-  const chip = document.getElementById('identity-chip');
-  chip.style.display = 'flex';
-  chip.textContent = `${identity.username} · ${shorten(identity.address)}`;
-  chip.onclick = () => {
-    navigator.clipboard.writeText(identity.address);
-    chip.textContent = 'Address copied!';
-    setTimeout(() => (chip.textContent = `${identity.username} · ${shorten(identity.address)}`), 1200);
-  };
+/** Returns { level 0-4, label, rules[], ok } for a candidate password. */
+function checkPassword(pw, username = '') {
+  const rules = [
+    { text: '8+ characters', ok: pw.length >= 8 },
+    { text: 'Upper & lowercase', ok: /[a-z]/.test(pw) && /[A-Z]/.test(pw) },
+    { text: 'A number', ok: /\d/.test(pw) },
+    { text: 'A symbol (!@#…)', ok: /[^A-Za-z0-9]/.test(pw) },
+  ];
+  const lower = pw.toLowerCase();
+  const common = COMMON_PASSWORDS.includes(lower) || /^(.)\1+$/.test(pw) || /^(0123|1234|abcd|qwer)/.test(lower);
+  const hasName = username.length >= 3 && lower.includes(username.toLowerCase());
 
-  await loadInbox();
+  let level = 0;
+  if (pw.length >= 8) {
+    level = rules.slice(1).filter((r) => r.ok).length + 1; // 1..4
+    if (pw.length >= 14) level = Math.min(4, level + 1);
+    if (common || hasName) level = 1;
+    level = Math.min(level, 4);
+  } else if (pw.length > 0) {
+    level = 1;
+  }
+  let label = ['', 'Weak', 'Fair', 'Good', 'Strong'][level];
+  if (common && pw.length >= 8) label = 'Weak — too common';
+  else if (hasName && pw.length >= 8) label = 'Weak — contains your username';
+  return { level, label, rules, ok: pw.length >= 8 && level >= 2 && !common && !hasName, common, hasName };
+}
+
+/** Renders the strength meter into #<prefix>-strength / -label / -rules. */
+function renderStrength(prefix, pw, username = '') {
+  const box = $(`${prefix}-strength`);
+  if (!pw) { box.hidden = true; return; }
+  const r = checkPassword(pw, username);
+  box.hidden = false;
+  box.dataset.level = r.level;
+  $(`${prefix}-label`).textContent = r.label;
+  $(`${prefix}-rules`).innerHTML = r.rules.map((x) => `<li class="${x.ok ? 'ok' : ''}">${x.text}</li>`).join('');
+}
+
+function updateStrengthMeter() {
+  renderStrength('pw', $('register-password').value, $('register-username').value.trim());
+}
+
+// ---------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str ?? '';
+  return div.innerHTML;
 }
 
 function shorten(address) {
   return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }
 
+function toast(message) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 2400);
+}
+
+function timeAgo(unixSeconds) {
+  const diff = Math.max(0, Date.now() / 1000 - Number(unixSeconds));
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} d ago`;
+  return new Date(Number(unixSeconds) * 1000).toLocaleDateString();
+}
+
+function timeUntil(unixSeconds) {
+  const diff = Number(unixSeconds) - Date.now() / 1000;
+  if (diff < 3600) return `in ${Math.max(1, Math.floor(diff / 60))} min`;
+  if (diff < 86400) return `in ${Math.floor(diff / 3600)} h`;
+  return `in ${Math.floor(diff / 86400)} d`;
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const status = {
+  info: (m) => `<div class="status-card info"><div class="spinner"></div><div>${m}</div></div>`,
+  error: (m) => `<div class="status-card error">${ico('alert')}<div>${escapeHtml(m)}</div></div>`,
+  ok: (m) => `<div class="status-card ok">${ico('check')}<div>${m}</div></div>`,
+};
+
 // ---------------------------------------------------------------------
-// Auth gate: tab switching between Log in / Create account
+// File type helpers
+// ---------------------------------------------------------------------
+
+const TEXT_EXT = ['txt', 'md', 'csv', 'tsv', 'json', 'log', 'xml', 'yml', 'yaml', 'ini'];
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
+
+function extOf(filename) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(filename || '');
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** What the in-page viewer can render: 'pdf' | 'image' | 'text' | 'docx' | null */
+function viewKind(filename) {
+  const e = extOf(filename);
+  if (e === 'pdf') return 'pdf';
+  if (e === 'docx') return 'docx';
+  if (IMAGE_EXT.includes(e)) return 'image';
+  if (TEXT_EXT.includes(e)) return 'text';
+  return null;
+}
+
+function fileIconHtml(filename) {
+  const e = extOf(filename);
+  const cls = e === 'pdf' ? 'pdf' : IMAGE_EXT.includes(e) ? 'img' : e === 'docx' ? 'doc' : 'txt';
+  return `<span class="fi-file ${cls}">${escapeHtml(e || 'file')}</span>`;
+}
+
+// ---------------------------------------------------------------------
+// Theme (light / dark) — initial value is set in index.html's <head>
+// script so there's no flash; this just handles the toggle.
+// ---------------------------------------------------------------------
+
+const getThemePref = () => { try { return localStorage.getItem('safedox-theme-pref') || 'system'; } catch (_) { return 'system'; } };
+const effectiveTheme = (pref) => (pref === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : pref);
+
+function applyTheme(pref) {
+  const t = effectiveTheme(pref);
+  document.documentElement.dataset.theme = t;
+  document.documentElement.dataset.themePref = pref;
+  try { localStorage.setItem('safedox-theme-pref', pref); } catch (_) { /* private mode */ }
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'light' ? '#f5f2ea' : '#0b101a');
+  document.querySelectorAll('#theme-pref .seg-opt').forEach((b) => b.classList.toggle('active', b.dataset.pref === pref));
+}
+
+document.querySelectorAll('[data-theme-toggle]').forEach((btn) =>
+  btn.addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light')),
+);
+document.querySelectorAll('#theme-pref .seg-opt').forEach((b) => b.addEventListener('click', () => applyTheme(b.dataset.pref)));
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => getThemePref() === 'system' && applyTheme('system'));
+
+// ---------------------------------------------------------------------
+// Bootstrap
+// ---------------------------------------------------------------------
+
+// Key backup is switched off for now. Set to true to bring back the banner,
+// the "Back up my key" menu item, and automatic backups at sign-up/login.
+const FEATURE_KEY_BACKUP = false;
+
+const EXPECTED_API_VERSION = 5;
+
+/** Warns on screen if the running Flask server is older than this web client. */
+async function checkBackendVersion() {
+  const banner = $('version-banner');
+  banner.hidden = true;
+  let version = 0;
+  try {
+    const res = await fetch('/api/health');
+    version = (await res.json()).api_version || 0;
+  } catch (_) {
+    return; // can't reach server at all — other errors will explain
+  }
+  $('about-version').textContent = `SafeDox web · API v${version || '?'}`;
+  if (version >= EXPECTED_API_VERSION) return;
+  banner.innerHTML = `${ico('alert')}<div><b>Your backend is out of date</b> (running v${version}, this page needs v${EXPECTED_API_VERSION}). Some features will fail. Stop every running <code>python app.py</code>, make sure <code>backend/app.py</code> and <code>backend/database.py</code> are the new files, then start it once.</div>`;
+  banner.hidden = false;
+}
+
+async function bootstrap() {
+  hydrateIcons();
+  enhancePasswordInputs();
+  applyTheme(getThemePref());
+  initPwa();
+  $('backup-key').hidden = !FEATURE_KEY_BACKUP;
+  const existing = await storage.loadIdentity();
+  if (existing && existing.username) {
+    identity = existing;
+    await enterApp();
+  } else {
+    $('auth-gate').hidden = false;
+  }
+}
+
+const TABS = ['home', 'inbox', 'send', 'sent', 'learn', 'settings'];
+
+async function enterApp() {
+  $('auth-gate').hidden = true;
+  $('main-app').hidden = false;
+
+  const initial = identity.username.charAt(0);
+  ['user-avatar', 'dd-avatar', 'set-avatar'].forEach((id) => ($(id).textContent = initial));
+  $('user-name').textContent = `@${identity.username}`;
+  $('dd-name').textContent = `@${identity.username}`;
+  $('dd-address').textContent = identity.address;
+  $('set-username').textContent = `@${identity.username}`;
+  $('set-address').textContent = identity.address;
+
+  const wanted = new URLSearchParams(location.search).get('tab');
+  switchTab(TABS.includes(wanted) ? wanted : 'home');
+  checkBackendVersion();
+  checkBackupBanner();
+  startPolling();
+  maybeShowWelcome();
+}
+
+// ---------------------------------------------------------------------
+// Auth gate
 // ---------------------------------------------------------------------
 
 document.querySelectorAll('[data-authtab]').forEach((tab) => {
@@ -53,248 +264,1134 @@ document.querySelectorAll('[data-authtab]').forEach((tab) => {
     document.querySelectorAll('[data-authtab]').forEach((t) => t.classList.remove('active'));
     document.querySelectorAll('#auth-gate .panel').forEach((p) => p.classList.remove('active'));
     tab.classList.add('active');
-    document.getElementById(`authpanel-${tab.dataset.authtab}`).classList.add('active');
+    $(`authpanel-${tab.dataset.authtab}`).classList.add('active');
   });
 });
 
-document.getElementById('register-button').addEventListener('click', async () => {
-  const statusEl = document.getElementById('register-status');
-  const username = document.getElementById('register-username').value.trim();
-  const password = document.getElementById('register-password').value;
-  const button = document.getElementById('register-button');
+// Enter key submits the visible form.
+['login-username', 'login-password'].forEach((id) =>
+  $(id).addEventListener('keydown', (e) => e.key === 'Enter' && $('login-button').click()),
+);
+['register-username', 'register-password'].forEach((id) =>
+  $(id).addEventListener('keydown', (e) => e.key === 'Enter' && $('register-button').click()),
+);
 
-  if (username.length < 3) {
-    statusEl.innerHTML = `<div class="status-card error">Username must be at least 3 characters.</div>`;
+$('register-password').addEventListener('input', updateStrengthMeter);
+$('register-username').addEventListener('input', updateStrengthMeter);
+
+$('register-button').addEventListener('click', async () => {
+  const statusEl = $('register-status');
+  const username = $('register-username').value.trim();
+  const password = $('register-password').value;
+  const button = $('register-button');
+
+  if (!/^[A-Za-z0-9_.-]{3,30}$/.test(username)) {
+    statusEl.innerHTML = status.error('Username must be 3–30 characters: letters, numbers, dot, dash or underscore.');
     return;
   }
-  if (password.length < 6) {
-    statusEl.innerHTML = `<div class="status-card error">Password must be at least 6 characters.</div>`;
+  const strength = checkPassword(password, username);
+  if (!strength.ok) {
+    statusEl.innerHTML = status.error(
+      password.length < 8
+        ? 'Password must be at least 8 characters.'
+        : strength.hasName
+        ? 'Password can\'t contain your username.'
+        : strength.common
+        ? 'That password is too common. Pick something harder to guess.'
+        : 'Password is too weak. Add upper & lowercase letters, numbers or symbols, or make it longer.',
+    );
     return;
   }
 
   button.disabled = true;
   try {
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Generating your encryption keys on this device…</div>`;
+    statusEl.innerHTML = status.info('Generating your encryption keys on this device…');
     const address = sdcrypto.generateAddress();
     const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
 
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Creating your account…</div>`;
-    await api.registerAccount(username, password, address, publicKeyHex);
+    statusEl.innerHTML = status.info('Creating your account…');
+    const keyBackup = FEATURE_KEY_BACKUP ? await sdcrypto.encryptKeyBackup(privateKeyJwk, password) : undefined;
+    await api.registerAccount(username, password, address, publicKeyHex, keyBackup);
 
     identity = { address, publicKeyHex, privateKeyJwk, username };
     await storage.saveIdentity(identity);
-
+    statusEl.innerHTML = '';
     await enterApp();
   } catch (e) {
-    statusEl.innerHTML = `<div class="status-card error">${escapeHtml(e.message)}</div>`;
+    statusEl.innerHTML = status.error(e.message);
   } finally {
     button.disabled = false;
   }
 });
 
-document.getElementById('login-button').addEventListener('click', async () => {
-  const statusEl = document.getElementById('login-status');
-  const username = document.getElementById('login-username').value.trim();
-  const password = document.getElementById('login-password').value;
-  const button = document.getElementById('login-button');
+$('login-button').addEventListener('click', async () => {
+  const statusEl = $('login-status');
+  const username = $('login-username').value.trim();
+  const password = $('login-password').value;
+  const button = $('login-button');
 
   if (!username || !password) {
-    statusEl.innerHTML = `<div class="status-card error">Enter both a username and password.</div>`;
+    statusEl.innerHTML = status.error('Enter both a username and password.');
     return;
   }
 
   button.disabled = true;
   try {
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Checking your credentials…</div>`;
+    statusEl.innerHTML = status.info('Checking your credentials…');
     const account = await api.login(username, password);
+    const name = account.username || username;
 
-    // Does THIS browser already hold the private key for this account?
     const existing = await storage.loadIdentity();
     if (existing && existing.address.toLowerCase() === account.address.toLowerCase()) {
-      // Same device that registered this account — just resume.
-      identity = { ...existing, username };
+      identity = { ...existing, username: name };
       await storage.saveIdentity(identity);
+      if (FEATURE_KEY_BACKUP && !account.key_backup) {
+        // Older account with no backup yet: create one now (we have the password).
+        try {
+          await api.saveKeyBackup(name, password, await sdcrypto.encryptKeyBackup(existing.privateKeyJwk, password));
+        } catch (_) { /* banner will offer it again */ }
+      }
+      statusEl.innerHTML = '';
       await enterApp();
       return;
     }
 
-    // Credentials are correct, but this device has no matching private
-    // key (e.g. a brand-new browser/device). We cannot recover the old
-    // key — by design, it was never sent anywhere. Be upfront about it
-    // rather than silently failing or pretending nothing happened.
+    // New device: restore the SAME key from the password-encrypted backup.
+    if (account.key_backup) {
+      try {
+        statusEl.innerHTML = status.info('Restoring your encryption key…');
+        const privateKeyJwk = await sdcrypto.decryptKeyBackup(account.key_backup, password);
+        identity = { address: account.address, publicKeyHex: account.public_key, privateKeyJwk, username: name };
+        await storage.saveIdentity(identity);
+        statusEl.innerHTML = '';
+        toast('Welcome back — your key was restored on this device');
+        await enterApp();
+        return;
+      } catch (_) {
+        /* fall through to the re-key option below */
+      }
+    }
+
+    // Correct password, but this browser doesn't hold the private key.
+    // The address stays the same (it's permanent); only the key is replaced.
     statusEl.innerHTML = `
-      <div class="status-card error">
-        Login verified, but this browser doesn't hold the encryption key for
-        this account (it was never stored anywhere but the original
-        device). Continuing will generate a NEW key for this device and
-        make it the active one going forward — documents already sent to
-        your old key will no longer be decryptable on this device.
-      </div>
-      <button class="secondary" style="width:100%;margin-top:10px" id="login-rekey-confirm">
-        Generate a new key for this device anyway
-      </button>
-    `;
-    document.getElementById('login-rekey-confirm').onclick = async () => {
-      statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Generating a new key for this device…</div>`;
-      const address = sdcrypto.generateAddress();
-      const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
-      await api.registerPublicKey(address, publicKeyHex);
-      identity = { address, publicKeyHex, privateKeyJwk, username };
-      await storage.saveIdentity(identity);
-      await enterApp();
+      <div class="status-card error">${ico('alert')}<div>
+        Password verified, but there's no key backup for this account, so this browser can't
+        get your old encryption key. You can set this device up with a new key. Your
+        username and address stay the same, but documents sent to your <b>old</b> key can't be
+        opened here.
+      </div></div>
+      <button class="btn secondary block" style="margin-top:12px" id="login-rekey-confirm">Set up this device</button>`;
+    $('login-rekey-confirm').onclick = async () => {
+      statusEl.innerHTML = status.info('Generating a new key for this device…');
+      try {
+        const { publicKeyHex, privateKeyJwk } = await sdcrypto.generateIdentityKeyPair();
+        await api.rekey(name, password, publicKeyHex);
+        identity = { address: account.address, publicKeyHex, privateKeyJwk, username: name };
+        await storage.saveIdentity(identity);
+        statusEl.innerHTML = '';
+        await enterApp();
+      } catch (e) {
+        statusEl.innerHTML = status.error(e.message);
+      }
     };
   } catch (e) {
-    statusEl.innerHTML = `<div class="status-card error">${escapeHtml(e.message)}</div>`;
+    statusEl.innerHTML = status.error(e.message);
   } finally {
     button.disabled = false;
   }
 });
 
-document.getElementById('logout-button').addEventListener('click', async () => {
-  if (!confirm('Log out and clear this device\'s saved key? You will need your password to log back in, and if this is the only device that ever held your key, previously sent documents may become permanently undecryptable here.')) {
-    return;
+// ---------------------------------------------------------------------
+// User menu / logout
+// ---------------------------------------------------------------------
+
+$('user-chip').addEventListener('click', (e) => {
+  e.stopPropagation();
+  $('user-dropdown').hidden = !$('user-dropdown').hidden;
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.user-menu')) $('user-dropdown').hidden = true;
+});
+$('copy-username').addEventListener('click', () => {
+  navigator.clipboard.writeText(identity.username);
+  $('user-dropdown').hidden = true;
+  toast(`Copied "${identity.username}" — share it so people can send you documents`);
+});
+
+$('logout-button').addEventListener('click', () => {
+  $('user-dropdown').hidden = true;
+  openModal(`
+    <h2>Log out?</h2>
+    <p>${FEATURE_KEY_BACKUP
+      ? 'This clears the encryption key saved in this browser. If your key is backed up, logging in again restores it. Without a backup, documents already sent to you would become unreadable.'
+      : 'This clears the encryption key saved in this browser. Documents already sent to you will become unreadable unless you log back in on this same device.'}</p>
+    <div class="modal-actions">
+      <button class="btn secondary" id="m-cancel">Stay logged in</button>
+      <button class="btn danger" id="m-ok">Log out</button>
+    </div>`);
+  $('m-cancel').onclick = closeModal;
+  $('m-ok').onclick = async () => {
+    await storage.clearIdentity();
+    clearListCaches();
+    stopPolling();
+    state.inbox = []; state.sent = [];
+    identity = null;
+    closeModal();
+    $('main-app').hidden = true;
+    $('login-username').value = '';
+    $('login-password').value = '';
+    $('login-status').innerHTML = '';
+    $('auth-gate').hidden = false;
+  };
+});
+
+// ---------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------
+
+let learnRendered = false;
+
+function switchTab(name) {
+  document.querySelectorAll('.nav-item').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('#main-app .panel').forEach((p) => p.classList.remove('active'));
+  $(`panel-${name}`).classList.add('active');
+  window.scrollTo({ top: 0 });
+  if (name === 'home') loadHome();
+  if (name === 'inbox') loadInbox();
+  if (name === 'sent') loadSent();
+  if (name === 'learn' && !learnRendered) {
+    learnRendered = true;
+    renderAbout($('learn-content'), { mode: 'app', onSend: () => switchTab('send') });
   }
-  await storage.clearIdentity();
-  identity = null;
-  document.getElementById('main-app').style.display = 'none';
-  document.getElementById('identity-chip').style.display = 'none';
-  document.getElementById('login-username').value = '';
-  document.getElementById('login-password').value = '';
-  document.getElementById('auth-gate').style.display = 'block';
-});
+}
+document.querySelectorAll('.nav-item').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+$('open-settings').addEventListener('click', () => { $('user-dropdown').hidden = true; switchTab('settings'); });
+$('refresh-inbox').addEventListener('click', loadInbox);
+$('refresh-sent').addEventListener('click', loadSent);
+$('inbox-search').addEventListener('input', () => { inboxQuery = $('inbox-search').value; paintInbox(); });
+document.querySelectorAll('#inbox-filters .chip').forEach((chip) =>
+  chip.addEventListener('click', () => {
+    document.querySelectorAll('#inbox-filters .chip').forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    inboxFilter = chip.dataset.filter;
+    paintInbox();
+  }),
+);
 
 // ---------------------------------------------------------------------
-// Tabs (Inbox / Send, inside the main app)
+// Modal
 // ---------------------------------------------------------------------
 
-document.querySelectorAll('.tab[data-tab]').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab[data-tab]').forEach((t) => t.classList.remove('active'));
-    document.querySelectorAll('#main-app .panel').forEach((p) => p.classList.remove('active'));
-    tab.classList.add('active');
-    document.getElementById(`panel-${tab.dataset.tab}`).classList.add('active');
-    if (tab.dataset.tab === 'inbox') loadInbox();
-  });
-});
+function openModal(html) {
+  $('view-modal-body').innerHTML = html;
+  hydrateIcons($('view-modal-body'));
+  enhancePasswordInputs($('view-modal-body'));
+  $('view-modal').hidden = false;
+}
+function closeModal() {
+  $('view-modal').hidden = true;
+  $('view-modal-body').innerHTML = '';
+}
 
 // ---------------------------------------------------------------------
 // Inbox
 // ---------------------------------------------------------------------
 
+// Saved copy of the last inbox/sent list, so a page refresh shows something
+// instantly while the (slow) blockchain read happens in the background.
+function readCache(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch (_) { return null; }
+}
+function writeCache(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* storage full/blocked */ }
+}
+function clearListCaches() {
+  try {
+    Object.keys(localStorage).filter((k) => k.startsWith('safedox-inbox-') || k.startsWith('safedox-sent-')).forEach((k) => localStorage.removeItem(k));
+  } catch (_) { /* ignore */ }
+}
+
+function showUpdating(container) {
+  const note = document.createElement('p');
+  note.className = 'load-note';
+  note.textContent = 'Updating…';
+  container.appendChild(note);
+}
+
+const state = { inbox: [], sent: [] };
+let inboxDocs = [];
+let inboxFilter = 'all';
+let inboxQuery = '';
+
+function docState(doc) {
+  const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
+  return doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+}
+
+// ---- "new document" tracking: which inbox items has this user already seen?
+const seenKey = () => `safedox-seen-${identity.address}`;
+function unseenIds(docs) {
+  const seen = readCache(seenKey());
+  if (!seen) return new Set();
+  const set = new Set(seen);
+  return new Set(docs.filter((d) => !set.has(d.doc_id)).map((d) => d.doc_id));
+}
+function markInboxSeen() {
+  writeCache(seenKey(), state.inbox.map((d) => d.doc_id));
+  updateBadge();
+}
+function updateBadge() {
+  if (!identity) return;
+  if (!readCache(seenKey())) writeCache(seenKey(), state.inbox.map((d) => d.doc_id)); // first run: nothing is "new"
+  const n = unseenIds(state.inbox).size;
+  const badge = $('inbox-badge');
+  badge.hidden = n === 0;
+  badge.textContent = n > 9 ? '9+' : String(n);
+  document.title = n ? `(${n}) SafeDox — private document sharing` : 'SafeDox — private document sharing';
+}
+
 async function loadInbox() {
-  const container = document.getElementById('inbox-content');
-  container.innerHTML = '<div class="empty-state">Loading your inbox…</div>';
+  const container = $('inbox-content');
+  const key = `safedox-inbox-${identity.address}`;
+  const cached = readCache(key);
+
+  if (cached) {
+    if (!state.inbox.length) state.inbox = cached;
+    renderInbox(cached);
+    showUpdating(container);
+  } else {
+    container.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><p class="load-note">Reading your documents from the blockchain…</p>';
+  }
 
   let docs;
   try {
     docs = await api.getInbox(identity.address);
   } catch (e) {
-    container.innerHTML = `<div class="status-card error">Could not load inbox: ${escapeHtml(e.message)}</div>`;
+    if (cached) {
+      renderInbox(cached);
+      toast('Couldn’t refresh — showing your last saved list');
+      return;
+    }
+    container.innerHTML = `${status.error(`Could not load inbox: ${e.message}`)}<button class="btn secondary" style="margin-top:12px" id="inbox-retry">Try again</button>`;
+    $('inbox-retry').onclick = loadInbox;
+    return;
+  }
+  writeCache(key, docs);
+  state.inbox = docs;
+  renderInbox(docs);
+  if ($('panel-inbox').classList.contains('active')) markInboxSeen(); else updateBadge();
+}
+
+function renderInbox(docs) {
+  inboxDocs = docs;
+  paintInbox();
+}
+
+function paintInbox() {
+  const container = $('inbox-content');
+  $('inbox-toolbar').hidden = inboxDocs.length === 0;
+
+  if (inboxDocs.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="big">${ico('inbox')}</div>
+        <strong>Your vault is empty</strong>
+        Documents sent to <b>@${escapeHtml(identity.username)}</b> will show up here.
+      </div>`;
     return;
   }
 
+  const q = inboxQuery.trim().toLowerCase();
+  const docs = inboxDocs.filter((d) => {
+    const st = docState(d);
+    if (inboxFilter === 'active' && st !== 'active') return false;
+    if (inboxFilter === 'done' && st === 'active') return false;
+    if (q && !`${d.filename || ''} ${d.sender_username || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
   if (docs.length === 0) {
-    container.innerHTML =
-      '<div class="empty-state">Your vault is empty.<br>Anything shared with your address will appear here.</div>';
+    container.innerHTML = `<div class="empty-state"><div class="big">${ico('search')}</div><strong>No matches</strong>Try a different search or filter.</div>`;
     return;
   }
+  const unseen = unseenIds(inboxDocs);
 
   docs.sort((a, b) => b.timestamp - a.timestamp);
-
-  container.innerHTML = '';
   const list = document.createElement('div');
   list.className = 'doc-list';
 
   for (const doc of docs) {
-    const status = doc.revoked ? 'revoked' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
-    const statusLabel = doc.revoked
+    const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
+    const state = doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+    const label = doc.revoked
       ? 'Revoked by sender'
+      : expired
+      ? 'Expired'
       : doc.views_remaining <= 0
       ? 'View limit reached'
       : `${doc.views_remaining} of ${doc.view_limit} views left`;
+    const expiryNote = doc.expires_at && !expired && !doc.revoked ? `<span>expires ${timeUntil(doc.expires_at)}</span>` : '';
 
-    const card = document.createElement('div');
-    card.className = `doc-card${status === 'active' ? ' clickable' : ''}`;
-    card.innerHTML = `
-      <div class="seal-icon ${status}">${status === 'active' ? '🔓' : '🔒'}</div>
-      <div class="doc-info">
-        <p class="doc-title">Document #${doc.doc_id}</p>
-        <p class="doc-meta">from ${shorten(doc.sender)}</p>
-      </div>
-      <div class="doc-status ${status}">${statusLabel}</div>
-    `;
-    if (status === 'active') {
-      card.addEventListener('click', () => openConfirmModal(doc));
+    const name = doc.filename || `Document #${doc.doc_id}`;
+    const from = doc.sender_username ? `@${escapeHtml(doc.sender_username)}` : escapeHtml(shorten(doc.sender));
+
+    let pips = '';
+    if (state === 'active' && doc.view_limit <= 10) {
+      for (let i = 0; i < doc.view_limit; i++) pips += `<span class="pip${i < doc.views_remaining ? ' on' : ''}"></span>`;
+      pips = `<div class="pips">${pips}</div>`;
     }
+
+    const accessBadge = doc.allow_download
+      ? `<span class="badge dl">${ico('download')}Download allowed</span>`
+      : `<span class="badge viewonly">${ico('eye')}View only</span>`;
+
+    const isNew = unseen.has(doc.doc_id);
+    const card = document.createElement('div');
+    card.className = `doc-card ${state === 'active' ? 'clickable' : 'disabled'}${isNew ? ' new' : ''}`;
+    card.innerHTML = `
+      ${fileIconHtml(doc.filename)}
+      <div class="doc-info">
+        <p class="doc-title">${isNew ? '<span class="new-pill">New</span>' : ''}${escapeHtml(name)}</p>
+        <div class="doc-meta"><span class="from">from <b>${from}</b></span><span>${timeAgo(doc.timestamp)}</span>${accessBadge}${expiryNote}</div>
+      </div>
+      <div class="doc-side">${pips}<span class="doc-status ${state}">${label}</span></div>`;
+    if (state === 'active') card.addEventListener('click', () => openConfirmModal(doc));
     list.appendChild(card);
   }
+  container.innerHTML = '';
   container.appendChild(list);
 }
 
 // ---------------------------------------------------------------------
-// View / decrypt flow
+// Open flow: confirm → decrypt → in-page viewer
 // ---------------------------------------------------------------------
 
 function openConfirmModal(doc) {
-  const backdrop = document.getElementById('view-modal');
-  const body = document.getElementById('view-modal-body');
+  const name = doc.filename || `Document #${doc.doc_id}`;
+  const kind = viewKind(doc.filename);
+  const unknownType = doc.filename && !kind;
+  const blocked = unknownType && !doc.allow_download;
 
-  body.innerHTML = `
-    <h2>Open document #${doc.doc_id}?</h2>
-    <p>This will use one of the ${doc.views_remaining} remaining views, permanently and irreversibly, as enforced by the smart contract.</p>
+  let notice = '';
+  if (blocked) {
+    notice = `<div class="notice warn">${ico('alert')}<div>This file type can't be previewed in SafeDox, and the sender hasn't allowed downloads — opening it would use up a view for nothing. Ask the sender for a PDF, image or Word (.docx) version.</div></div>`;
+  } else if (unknownType) {
+    notice = `<div class="notice">${ico('info')}<div>This file type can't be previewed, so you'll get a download button instead.</div></div>`;
+  } else if (!doc.allow_download) {
+    notice = `<div class="notice">${ico('eye')}<div>View only: you'll read it inside SafeDox. Downloading is turned off by the sender.</div></div>`;
+  }
+
+  openModal(`
+    <h2>Open “${escapeHtml(name)}”?</h2>
+    <p>This uses <b>1 of your ${doc.views_remaining}</b> remaining views. The smart contract counts it permanently — closing the viewer doesn't give it back.</p>
+    ${notice}
     <div class="modal-actions">
-      <button class="secondary" id="modal-cancel">Cancel</button>
-      <button class="primary" id="modal-confirm" style="flex:1">Use 1 view &amp; open</button>
-    </div>
-  `;
-  backdrop.classList.add('open');
-
-  document.getElementById('modal-cancel').onclick = () => backdrop.classList.remove('open');
-  document.getElementById('modal-confirm').onclick = () => runAccessFlow(doc);
+      <button class="btn secondary" id="m-cancel">Cancel</button>
+      <button class="btn primary" id="m-confirm" ${blocked ? 'disabled' : ''}>Use 1 view &amp; open</button>
+    </div>`);
+  $('m-cancel').onclick = closeModal;
+  $('m-confirm').onclick = () => runAccessFlow(doc);
 }
 
 async function runAccessFlow(doc) {
-  const body = document.getElementById('view-modal-body');
-  body.innerHTML = `
-    <div class="status-card info"><div class="spinner"></div>Verifying access, downloading &amp; decrypting…</div>
-  `;
+  openModal(status.info('Verifying access on-chain, downloading &amp; decrypting…'));
 
   try {
     const result = await api.accessDocument(doc.doc_id, identity.address);
-
     const ciphertext = sdcrypto.base64ToBytes(result.ciphertext_b64);
     const wrappedKey = sdcrypto.base64ToBytes(result.wrapped_key_b64);
-
     const aesKey = await sdcrypto.unwrapAesKey(wrappedKey, identity.privateKeyJwk);
     const plaintext = await sdcrypto.decryptDocument(ciphertext, aesKey);
 
-    const filename = result.filename || `document-${doc.doc_id}`;
-    const blob = new Blob([plaintext]);
-    const url = URL.createObjectURL(blob);
-
-    body.innerHTML = `
-      <h2>Document unlocked</h2>
-      <p>Integrity verified — the file's fingerprint matched the on-chain record. ${result.views_remaining} view(s) remaining.</p>
-      <a class="primary" style="display:block;text-align:center;text-decoration:none;box-sizing:border-box" href="${url}" download="${escapeHtml(filename)}">Download ${escapeHtml(filename)}</a>
-      <div style="height:10px"></div>
-      <button class="secondary" style="width:100%" id="modal-close">Close</button>
-    `;
-    document.getElementById('modal-close').onclick = () => {
-      document.getElementById('view-modal').classList.remove('open');
-      loadInbox();
-    };
+    closeModal();
+    await showViewer({
+      bytes: plaintext,
+      filename: result.filename || doc.filename || `document-${doc.doc_id}`,
+      allowDownload: !!result.allow_download,
+      viewsRemaining: result.views_remaining,
+      from: doc.sender_username ? `@${doc.sender_username}` : shorten(doc.sender),
+    });
   } catch (e) {
     const isTamper = e.message && e.message.includes('TAMPER DETECTED');
-    body.innerHTML = `
+    openModal(`
       <h2>${isTamper ? 'Tamper detected — access blocked' : 'Could not open document'}</h2>
       <p>${escapeHtml(e.message)}</p>
-      <button class="secondary" style="width:100%" id="modal-close">Close</button>
-    `;
-    document.getElementById('modal-close').onclick = () => {
-      document.getElementById('view-modal').classList.remove('open');
+      <div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+    $('m-close').onclick = () => {
+      closeModal();
       loadInbox();
     };
   }
+}
+
+// ---------------------------------------------------------------------
+// Sent tab (with revoke)
+// ---------------------------------------------------------------------
+
+async function loadSent() {
+  const container = $('sent-content');
+  const key = `safedox-sent-${identity.address}`;
+  const cached = readCache(key);
+
+  if (cached) {
+    renderSent(cached);
+    showUpdating(container);
+  } else {
+    container.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><p class="load-note">Reading your documents from the blockchain…</p>';
+  }
+
+  let docs;
+  try {
+    docs = await api.getSent(identity.address);
+  } catch (e) {
+    if (cached) {
+      renderSent(cached);
+      toast('Couldn’t refresh — showing your last saved list');
+      return;
+    }
+    container.innerHTML = `${status.error(`Could not load sent documents: ${e.message}`)}<button class="btn secondary" style="margin-top:12px" id="sent-retry">Try again</button>`;
+    $('sent-retry').onclick = loadSent;
+    return;
+  }
+  writeCache(key, docs);
+  state.sent = docs;
+  renderSent(docs);
+}
+
+function renderSent(docs) {
+  const container = $('sent-content');
+
+  if (docs.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="big">${ico('send')}</div>
+        <strong>Nothing sent yet</strong>
+        Documents you share will be tracked here, where you can revoke them any time.
+      </div>`;
+    return;
+  }
+
+  const list = document.createElement('div');
+  list.className = 'doc-list';
+  for (const doc of docs) {
+    const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
+    const state = doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+    const used = doc.view_limit - doc.views_remaining;
+    const label = { revoked: 'Revoked', expired: 'Expired', exhausted: 'All views used', active: 'Active' }[state];
+    const to = doc.receiver_username ? `@${escapeHtml(doc.receiver_username)}` : escapeHtml(shorten(doc.receiver));
+    const accessBadge = doc.allow_download
+      ? `<span class="badge dl">${ico('download')}Download allowed</span>`
+      : `<span class="badge viewonly">${ico('eye')}View only</span>`;
+    const expiryNote = doc.expires_at && state === 'active' ? `<span>expires ${timeUntil(doc.expires_at)}</span>` : '';
+
+    const card = document.createElement('div');
+    card.className = `doc-card sent${state === 'active' ? '' : ' disabled'}`;
+    card.innerHTML = `
+      ${fileIconHtml(doc.filename)}
+      <div class="doc-info">
+        <p class="doc-title">${escapeHtml(doc.filename || `Document #${doc.doc_id}`)}</p>
+        <div class="doc-meta"><span class="from">to <b>${to}</b></span><span>${timeAgo(doc.timestamp)}</span>${accessBadge}${expiryNote}</div>
+        <div class="sent-bar"><i style="width:${Math.round((used / doc.view_limit) * 100)}%"></i></div>
+      </div>
+      <div class="doc-side">
+        <span class="doc-status ${state}">${label} · ${used}/${doc.view_limit} viewed</span>
+        ${state === 'active' ? `<button class="btn ghost sm" data-revoke="${doc.doc_id}">${ico('ban')}Revoke</button>` : ''}
+      </div>`;
+    list.appendChild(card);
+  }
+  container.innerHTML = '';
+  container.appendChild(list);
+
+  container.querySelectorAll('[data-revoke]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.revoke);
+      openModal(`
+        <h2>Revoke this document?</h2>
+        <p>The receiver will immediately lose access, even if they have views left. This is recorded on-chain and can't be undone.</p>
+        <div class="modal-actions">
+          <button class="btn secondary" id="m-cancel">Keep it</button>
+          <button class="btn danger" id="m-ok">Revoke</button>
+        </div>`);
+      $('m-cancel').onclick = closeModal;
+      $('m-ok').onclick = async () => {
+        $('m-ok').disabled = true;
+        $('m-ok').textContent = 'Revoking…';
+        try {
+          await api.revokeDocument(id, identity.address);
+          closeModal();
+          toast('Document revoked');
+        } catch (e) {
+          openModal(`<h2>Could not revoke</h2><p>${escapeHtml(e.message)}</p><div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+          $('m-close').onclick = closeModal;
+        }
+        loadSent();
+      };
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------
+// Key backup
+// ---------------------------------------------------------------------
+
+async function checkBackupBanner() {
+  const banner = $('backup-banner');
+  banner.hidden = true;
+  if (!FEATURE_KEY_BACKUP) return;
+  try {
+    const user = await api.getUser(identity.username);
+    if (user.has_backup) return;
+  } catch (_) {
+    return;
+  }
+  banner.innerHTML = `${ico('key')}<div><b>Back up your encryption key.</b> Without a backup, logging in on another device (or after logging out) means documents sent to you can't be opened.</div><button class="btn primary sm" id="banner-backup">Back up now</button>`;
+  banner.hidden = false;
+  $('banner-backup').onclick = openBackupModal;
+}
+
+function openBackupModal() {
+  $('user-dropdown').hidden = true;
+  openModal(`
+    <h2>Back up your key</h2>
+    <p>Your key is encrypted with your password in this browser before it's stored. SafeDox can't read it, and only your password restores it.</p>
+    <div class="field"><label for="backup-pw">Confirm your password</label><input type="password" id="backup-pw" autocomplete="current-password" /></div>
+    <div id="backup-status"></div>
+    <div class="modal-actions">
+      <button class="btn secondary" id="m-cancel">Cancel</button>
+      <button class="btn primary" id="m-ok">Back up</button>
+    </div>`);
+  $('m-cancel').onclick = closeModal;
+  $('backup-pw').focus();
+  const go = async () => {
+    const pw = $('backup-pw').value;
+    if (!pw) return;
+    $('m-ok').disabled = true;
+    $('backup-status').innerHTML = status.info('Encrypting and saving…');
+    try {
+      await api.saveKeyBackup(identity.username, pw, await sdcrypto.encryptKeyBackup(identity.privateKeyJwk, pw));
+      closeModal();
+      $('backup-banner').hidden = true;
+      toast('Key backed up');
+    } catch (e) {
+      $('backup-status').innerHTML = status.error(e.message);
+      $('m-ok').disabled = false;
+    }
+  };
+  $('m-ok').onclick = go;
+  $('backup-pw').addEventListener('keydown', (e) => e.key === 'Enter' && go());
+}
+$('backup-key').addEventListener('click', openBackupModal);
+
+// ---------------------------------------------------------------------
+// Home dashboard
+// ---------------------------------------------------------------------
+
+function greetingWord() {
+  const h = new Date().getHours();
+  return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+async function loadHome() {
+  const inboxKey = `safedox-inbox-${identity.address}`;
+  const sentKey = `safedox-sent-${identity.address}`;
+  if (!state.inbox.length) state.inbox = readCache(inboxKey) || [];
+  if (!state.sent.length) state.sent = readCache(sentKey) || [];
+  renderHome();
+
+  const [inbox, sent] = await Promise.allSettled([api.getInbox(identity.address), api.getSent(identity.address)]);
+  if (!identity) return; // logged out meanwhile
+  if (inbox.status === 'fulfilled') { state.inbox = inbox.value; writeCache(inboxKey, inbox.value); }
+  if (sent.status === 'fulfilled') { state.sent = sent.value; writeCache(sentKey, sent.value); }
+  updateBadge();
+  if ($('panel-home').classList.contains('active')) renderHome();
+}
+
+function renderHome() {
+  const el = $('home-content');
+  const inbox = state.inbox;
+  const sent = state.sent;
+  const ready = inbox.filter((d) => docState(d) === 'active').length;
+  const fresh = unseenIds(inbox).size;
+  const liveShares = sent.filter((d) => docState(d) === 'active').length;
+  const viewsUsed = sent.reduce((n, d) => n + (d.view_limit - d.views_remaining), 0);
+
+  const activity = [
+    ...inbox.map((d) => ({ kind: 'in', doc: d, who: d.sender_username ? `@${d.sender_username}` : shorten(d.sender) })),
+    ...sent.map((d) => ({ kind: 'out', doc: d, who: d.receiver_username ? `@${d.receiver_username}` : shorten(d.receiver) })),
+  ].sort((a, b) => b.doc.timestamp - a.doc.timestamp).slice(0, 6);
+
+  const dismissed = (() => { try { return localStorage.getItem('safedox-install-dismissed') === '1'; } catch (_) { return false; } })();
+  const installCard = installState.canInstall && !dismissed
+    ? `<div class="install-card"><span class="q-icon">${ico('smartphone')}</span><div><strong>Install SafeDox</strong>Open it like a normal app — full screen, with its own icon.</div><button class="btn primary sm" id="home-install">Install</button><button class="link-btn" id="home-install-dismiss" style="color:var(--text-muted)">Not now</button></div>`
+    : '';
+
+  el.innerHTML = `
+    <div class="greeting">
+      <span class="eyebrow">${greetingWord()}</span>
+      <h1>@${escapeHtml(identity.username)}</h1>
+      <p>${fresh ? `You have <b>${fresh}</b> new document${fresh === 1 ? '' : 's'} waiting.` : 'Your vault is up to date.'}</p>
+    </div>
+    ${installCard}
+    <div class="stat-grid">
+      <div class="stat clickable${fresh ? ' hot' : ''}" data-go="inbox"><div class="s-icon">${ico('inbox')}</div><div class="s-num">${fresh}</div><div class="s-label">New in inbox</div></div>
+      <div class="stat clickable" data-go="inbox"><div class="s-icon">${ico('eye')}</div><div class="s-num">${ready}</div><div class="s-label">Ready to open</div></div>
+      <div class="stat clickable" data-go="sent"><div class="s-icon">${ico('send')}</div><div class="s-num">${liveShares}</div><div class="s-label">Active shares</div></div>
+      <div class="stat"><div class="s-icon">${ico('hash')}</div><div class="s-num">${viewsUsed}</div><div class="s-label">Views used on yours</div></div>
+    </div>
+
+    <div class="section-title"><h2>Quick actions</h2></div>
+    <div class="quick-grid">
+      <button class="quick primary-q" data-go="send"><div class="q-icon">${ico('send')}</div><div><strong>Send a document</strong><span>Encrypt and share with an @username.</span></div></button>
+      <button class="quick" data-go="inbox"><div class="q-icon">${ico('inbox')}</div><div><strong>Open inbox</strong><span>Read what people sent you.</span></div></button>
+      <button class="quick" data-go="learn"><div class="q-icon">${ico('book')}</div><div><strong>How it works</strong><span>The tech behind your privacy.</span></div></button>
+    </div>
+
+    <div class="section-title"><h2>Recent activity</h2>${activity.length ? '<button class="link-btn" data-go="inbox">View inbox</button>' : ''}</div>
+    ${activity.length ? `<div class="activity">${activity.map((a) => `
+      <div class="act-row" data-go="${a.kind === 'in' ? 'inbox' : 'sent'}">
+        <span class="act-ico ${a.kind === 'out' ? 'out' : ''}">${ico(a.kind === 'in' ? 'download' : 'send')}</span>
+        <div class="act-text"><strong>${escapeHtml(a.doc.filename || `Document #${a.doc.doc_id}`)}</strong><span>${a.kind === 'in' ? 'Received from' : 'Sent to'} ${escapeHtml(a.who)}</span></div>
+        <span class="act-time">${timeAgo(a.doc.timestamp)}</span>
+      </div>`).join('')}</div>`
+    : `<div class="empty-state"><div class="big">${ico('sparkle')}</div><strong>Nothing here yet</strong>Send your first document, or share your username <b>@${escapeHtml(identity.username)}</b> so others can send to you.</div>`}
+
+    <div class="section-title"><h2>Your protection</h2></div>
+    <div class="security-card">
+      <div class="sec-item">${ico('shield')}<div><b>Encrypted on this device</b><span>Files are sealed before upload.</span></div></div>
+      <div class="sec-item">${ico('eye')}<div><b>View-only by default</b><span>No downloads unless the sender allows.</span></div></div>
+      <div class="sec-item">${ico('hash')}<div><b>Limits enforced on-chain</b><span>View counts can't be tampered with.</span></div></div>
+      <div class="sec-item">${ico('fingerprint')}<div><b>Tamper checks</b><span>Every document is verified before it opens.</span></div></div>
+    </div>`;
+
+  el.querySelectorAll('[data-go]').forEach((n) => n.addEventListener('click', () => switchTab(n.dataset.go)));
+  $('home-install')?.addEventListener('click', promptInstall);
+  $('home-install-dismiss')?.addEventListener('click', () => {
+    try { localStorage.setItem('safedox-install-dismissed', '1'); } catch (_) { /* ignore */ }
+    renderHome();
+  });
+}
+
+// ---------------------------------------------------------------------
+// New-document notifications (polls while the app is open)
+// ---------------------------------------------------------------------
+
+let pollTimer = null;
+
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(pollInbox, 60000);
+}
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+  document.title = 'SafeDox — private document sharing';
+}
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && identity && pollInbox());
+
+async function pollInbox() {
+  if (!identity || document.visibilityState !== 'visible' || !navigator.onLine) return;
+  try {
+    const docs = await api.getInbox(identity.address);
+    const before = new Set(state.inbox.map((d) => d.doc_id));
+    const arrived = docs.filter((d) => !before.has(d.doc_id));
+    state.inbox = docs;
+    writeCache(`safedox-inbox-${identity.address}`, docs);
+    if ($('panel-inbox').classList.contains('active')) { renderInbox(docs); markInboxSeen(); }
+    else {
+      updateBadge();
+      if ($('panel-home').classList.contains('active')) renderHome();
+    }
+    if (arrived.length) {
+      const d = arrived[0];
+      toast(`New document${d.sender_username ? ` from @${d.sender_username}` : ''}${arrived.length > 1 ? ` (+${arrived.length - 1} more)` : ''}`);
+    }
+  } catch (_) { /* quiet: next poll will try again */ }
+}
+
+// ---------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------
+
+let installState = { canInstall: false, installed: false };
+onInstallState((st) => {
+  installState = st;
+  $('install-app').hidden = !st.canInstall;
+  $('install-hint').textContent = st.installed
+    ? 'SafeDox is installed on this device.'
+    : st.canInstall
+    ? 'Add it to your home screen or desktop and open it like a normal app.'
+    : 'To install: use your browser menu → “Install app” (Chrome/Edge) or “Add to Home Screen” (iPhone).';
+  if (identity && $('panel-home').classList.contains('active')) renderHome();
+});
+$('install-app').addEventListener('click', promptInstall);
+
+$('set-copy-username').addEventListener('click', () => { navigator.clipboard.writeText(identity.username); toast('Username copied'); });
+$('set-copy-address').addEventListener('click', () => { navigator.clipboard.writeText(identity.address); toast('Address copied'); });
+$('clear-cache').addEventListener('click', () => {
+  clearListCaches();
+  state.inbox = []; state.sent = [];
+  toast('Saved lists cleared');
+});
+$('settings-logout').addEventListener('click', () => $('logout-button').click());
+
+$('cp-new').addEventListener('input', () => renderStrength('cp', $('cp-new').value, identity?.username || ''));
+$('cp-button').addEventListener('click', async () => {
+  const out = $('cp-status');
+  const oldPw = $('cp-old').value;
+  const newPw = $('cp-new').value;
+  if (!oldPw) { out.innerHTML = status.error('Enter your current password.'); return; }
+  const strength = checkPassword(newPw, identity.username);
+  if (!strength.ok) { out.innerHTML = status.error(newPw.length < 8 ? 'New password must be at least 8 characters.' : 'New password is too weak or too common.'); return; }
+  if (newPw !== $('cp-confirm').value) { out.innerHTML = status.error('The new passwords don’t match.'); return; }
+
+  $('cp-button').disabled = true;
+  out.innerHTML = status.info('Updating password…');
+  try {
+    // If the account has an encrypted key backup, it must be re-encrypted with the new password.
+    const acct = await api.login(identity.username, oldPw);
+    const keyBackup = acct.key_backup ? await sdcrypto.encryptKeyBackup(identity.privateKeyJwk, newPw) : undefined;
+    await api.changePassword(identity.username, oldPw, newPw, keyBackup);
+    ['cp-old', 'cp-new', 'cp-confirm'].forEach((id) => ($(id).value = ''));
+    $('cp-strength').hidden = true;
+    out.innerHTML = status.ok('Password updated.');
+    toast('Password updated');
+  } catch (e) {
+    out.innerHTML = status.error(e.message);
+  } finally {
+    $('cp-button').disabled = false;
+  }
+});
+
+// ---------------------------------------------------------------------
+// Welcome tour (once per user)
+// ---------------------------------------------------------------------
+
+const TOUR = [
+  { icon: 'shield', title: (n) => `Welcome, @${n}`, text: 'Your vault is ready. Everything you send is sealed on this device before it ever leaves — not even SafeDox can read it.' },
+  { icon: 'send', title: () => 'Send to a username', text: 'Pick a file, type an @username, and choose how many times it can be opened and when it expires. No long addresses to copy.' },
+  { icon: 'eye', title: () => 'You stay in control', text: 'Receivers read documents inside SafeDox, view-only by default. Revoke any document instantly from the Sent tab.' },
+];
+
+function maybeShowWelcome() {
+  const key = `safedox-welcomed-${identity.username.toLowerCase()}`;
+  let done = false;
+  try { done = localStorage.getItem(key) === '1'; } catch (_) { /* ignore */ }
+  if (done) return;
+  const finish = () => {
+    try { localStorage.setItem(key, '1'); } catch (_) { /* ignore */ }
+    closeModal();
+  };
+  let step = 0;
+  const draw = () => {
+    const t = TOUR[step];
+    const last = step === TOUR.length - 1;
+    openModal(`
+      <div class="tour-art">${ico(t.icon)}</div>
+      <h2>${escapeHtml(t.title(identity.username))}</h2>
+      <p>${t.text}</p>
+      <div class="tour-dots">${TOUR.map((_, i) => `<i class="${i === step ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="modal-actions">
+        <button class="btn secondary" id="tour-skip">${last ? 'Back' : 'Skip'}</button>
+        <button class="btn primary" id="tour-next">${last ? 'Get started' : 'Next'}</button>
+      </div>`);
+    $('tour-skip').onclick = () => { if (last) { step--; draw(); } else finish(); };
+    $('tour-next').onclick = () => { if (last) finish(); else { step++; draw(); } };
+  };
+  setTimeout(draw, 500);
+}
+
+// ---------------------------------------------------------------------
+// Public "How it works" (before login)
+// ---------------------------------------------------------------------
+
+$('auth-learn').addEventListener('click', () => {
+  renderAbout($('about-sheet-body'), {
+    mode: 'public',
+    onSignup: () => {
+      $('about-sheet').hidden = true;
+      document.querySelector('[data-authtab="register"]').click();
+      $('register-username').focus();
+    },
+  });
+  $('about-sheet').hidden = false;
+  $('about-sheet-body').scrollTop = 0;
+});
+$('about-close').addEventListener('click', () => ($('about-sheet').hidden = true));
+document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('about-sheet').hidden && ($('about-sheet').hidden = true));
+
+// ---------------------------------------------------------------------
+// Secure in-page viewer
+// ---------------------------------------------------------------------
+// Be clear about what this does: the document is decrypted in memory and
+// drawn inside the page (PDFs and images onto <canvas>, so there is no
+// browser PDF toolbar or "Save image as"). No download link exists unless
+// the sender allowed it. Right-click, save/print/copy shortcuts and
+// printing are blocked, and a watermark with the viewer's username is
+// overlaid. These are strong deterrents, but a browser can't stop a
+// screenshot or a determined person using developer tools.
+
+const PDFJS = '/vendor/pdf.min.js';
+const PDFJS_WORKER = '/vendor/pdf.worker.min.js';
+const MAMMOTH = '/vendor/mammoth.browser.min.js';
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+const scriptCache = {};
+function loadScript(src) {
+  if (!scriptCache[src]) {
+    scriptCache[src] = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = src;
+      el.onload = resolve;
+      el.onerror = () => { delete scriptCache[src]; reject(new Error('Could not load the viewer component. Check your connection and try again.')); };
+      document.head.appendChild(el);
+    });
+  }
+  return scriptCache[src];
+}
+
+let viewerSession = 0; // bumps on each open/close so stale async renders stop
+let viewerCleanup = [];
+let viewerCtl = null; // { setZoom(z) } for the current PDF/image
+let viewerZoom = 1;
+
+const blockEvent = (e) => e.preventDefault();
+function blockShortcuts(e) {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && ['s', 'p', 'c', 'x', 'a', 'u'].includes(e.key.toLowerCase())) e.preventDefault();
+  if (e.key === 'F12') e.preventDefault();
+}
+
+function setZoom(z) {
+  viewerZoom = z;
+  $('zoom-level').textContent = `${Math.round(z * 100)}%`;
+  viewerCtl?.setZoom(z);
+}
+function stepZoom(dir) {
+  let idx = ZOOMS.findIndex((v) => v >= viewerZoom - 0.001);
+  if (idx < 0) idx = ZOOMS.length - 1;
+  setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, idx + dir))]);
+}
+$('zoom-in').addEventListener('click', () => stepZoom(1));
+$('zoom-out').addEventListener('click', () => stepZoom(-1));
+$('zoom-level').addEventListener('click', () => setZoom(1));
+document.addEventListener('keydown', (e) => {
+  if ($('viewer').hidden || $('viewer-tools').hidden || e.ctrlKey || e.metaKey) return;
+  if (e.key === '+' || e.key === '=') stepZoom(1);
+  if (e.key === '-') stepZoom(-1);
+  if (e.key === '0') setZoom(1);
+});
+
+async function showViewer({ bytes, filename, allowDownload, viewsRemaining, from }) {
+  const session = ++viewerSession;
+  viewerCleanup.forEach((fn) => fn());
+  viewerCleanup = [];
+  const viewer = $('viewer');
+  const stage = $('viewer-stage');
+  stage.innerHTML = '';
+  stage.scrollTop = 0;
+
+  const kind = viewKind(filename);
+  viewerCtl = null;
+  viewerZoom = 1;
+  $('zoom-level').textContent = '100%';
+  $('viewer-page').hidden = true;
+  $('viewer-tools').hidden = !(kind === 'pdf' || kind === 'image');
+
+  $('viewer-icon').outerHTML = fileIconHtml(filename).replace('class="fi-file', 'id="viewer-icon" class="fi-file');
+  $('viewer-name').textContent = filename;
+  $('viewer-sub').textContent = `from ${from} · ${viewsRemaining} view${viewsRemaining === 1 ? '' : 's'} left`;
+  const badge = $('viewer-badge');
+  badge.className = `badge ${allowDownload ? 'dl' : 'viewonly'}`;
+  badge.innerHTML = allowDownload ? `${ico('download')}Download allowed` : `${ico('eye')}View only`;
+
+  // Download: exists only when the sender explicitly allowed it.
+  const dl = $('viewer-download');
+  dl.hidden = true;
+  dl.removeAttribute('href');
+  if (allowDownload) {
+    const url = URL.createObjectURL(new Blob([bytes]));
+    dl.href = url;
+    dl.download = filename;
+    dl.hidden = false;
+    viewerCleanup.push(() => URL.revokeObjectURL(url));
+  }
+
+  buildWatermark(identity.username);
+  hydrateIcons(viewer);
+  viewer.hidden = false;
+  document.body.style.overflow = 'hidden';
+
+  if (!allowDownload) {
+    document.addEventListener('contextmenu', blockEvent, true);
+    document.addEventListener('copy', blockEvent, true);
+    document.addEventListener('dragstart', blockEvent, true);
+    document.addEventListener('keydown', blockShortcuts, true);
+    viewerCleanup.push(() => {
+      document.removeEventListener('contextmenu', blockEvent, true);
+      document.removeEventListener('copy', blockEvent, true);
+      document.removeEventListener('dragstart', blockEvent, true);
+      document.removeEventListener('keydown', blockShortcuts, true);
+    });
+  }
+
+  stage.innerHTML = `<div class="viewer-msg"><div class="spinner" style="margin:0 auto 12px"></div>Rendering…</div>`;
+  try {
+    const frag = document.createDocumentFragment();
+    if (kind === 'pdf') await renderPdf(bytes, stage, session);
+    else if (kind === 'image') await renderImage(bytes, frag);
+    else if (kind === 'text') renderText(bytes, frag);
+    else if (kind === 'docx') await renderDocx(bytes, frag, allowDownload);
+    else {
+      frag.appendChild(messageEl(
+        'No preview for this file type',
+        allowDownload ? 'Use the Download button above to save it.' : 'The sender has not allowed downloads.',
+      ));
+    }
+    if (session !== viewerSession) return;
+    if (kind !== 'pdf') {
+      stage.innerHTML = '';
+      stage.appendChild(frag);
+    }
+  } catch (e) {
+    if (session !== viewerSession) return;
+    stage.innerHTML = '';
+    stage.appendChild(messageEl('Could not display this file', e.message));
+  }
+}
+
+function messageEl(title, text) {
+  const d = document.createElement('div');
+  d.className = 'viewer-msg';
+  d.innerHTML = `<strong>${escapeHtml(title)}</strong>${escapeHtml(text)}`;
+  return d;
+}
+
+function closeViewer() {
+  viewerSession++;
+  viewerCtl = null;
+  $('viewer').hidden = true;
+  $('viewer-tools').hidden = true;
+  $('viewer-stage').innerHTML = ''; // drops canvases / decrypted content
+  $('viewer-watermark').innerHTML = '';
+  document.body.style.overflow = '';
+  viewerCleanup.forEach((fn) => fn());
+  viewerCleanup = [];
+  loadInbox();
+}
+$('viewer-close').addEventListener('click', closeViewer);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('viewer').hidden) closeViewer();
+});
+
+function buildWatermark(username) {
+  const wm = $('viewer-watermark');
+  wm.innerHTML = '';
+  const text = `@${username} · SafeDox`;
+  const stepX = 300;
+  const stepY = 170;
+  for (let y = 0; y < window.innerHeight + stepY; y += stepY) {
+    for (let x = -60; x < window.innerWidth + stepX; x += stepX) {
+      const el = document.createElement('span');
+      el.textContent = text;
+      el.style.left = `${x + ((y / stepY) % 2) * 120}px`;
+      el.style.top = `${y}px`;
+      wm.appendChild(el);
+    }
+  }
+}
+
+async function renderPdf(bytes, stage, session) {
+  await loadScript(PDFJS);
+  const lib = window.pdfjsLib;
+  lib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await lib.getDocument({ data: bytes.slice(), standardFontDataUrl: '/vendor/standard_fonts/' }).promise;
+  const total = pdf.numPages;
+  const chip = $('viewer-page');
+  chip.hidden = false;
+  chip.textContent = `Page 1 of ${total}`;
+
+  const updatePage = () => {
+    const mid = stage.getBoundingClientRect().top + stage.clientHeight * 0.4;
+    let current = 1;
+    stage.querySelectorAll('canvas').forEach((c, i) => { if (c.getBoundingClientRect().top <= mid) current = i + 1; });
+    chip.textContent = `Page ${current} of ${total}`;
+  };
+  stage.addEventListener('scroll', updatePage, { passive: true });
+  viewerCleanup.push(() => stage.removeEventListener('scroll', updatePage));
+
+  let token = 0;
+  const draw = async () => {
+    const mine = ++token;
+    const ratio = stage.scrollHeight > stage.clientHeight ? stage.scrollTop / stage.scrollHeight : 0;
+    stage.innerHTML = '';
+    const cssWidth = Math.min(stage.clientWidth - 32, 900) * viewerZoom;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (let n = 1; n <= total; n++) {
+      if (session !== viewerSession || mine !== token) return; // closed, or a newer zoom took over
+      const page = await pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: (cssWidth / base.width) * dpr });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.style.width = `${cssWidth}px`;
+      stage.appendChild(canvas);
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    }
+    if (session === viewerSession && mine === token) {
+      if (ratio) stage.scrollTop = ratio * stage.scrollHeight;
+      updatePage();
+    }
+  };
+  viewerCtl = { setZoom: () => draw() };
+  await draw();
+}
+
+async function renderImage(bytes, frag) {
+  const bitmap = await createImageBitmap(new Blob([bytes]));
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0);
+  const base = Math.min(bitmap.width, 1000);
+  canvas.style.width = `${base * viewerZoom}px`;
+  viewerCtl = { setZoom: (z) => { canvas.style.width = `${base * z}px`; } };
+  frag.appendChild(canvas);
+}
+
+function renderText(bytes, frag) {
+  const MAX = 2_000_000;
+  const text = new TextDecoder('utf-8').decode(bytes.length > MAX ? bytes.slice(0, MAX) : bytes);
+  const pre = document.createElement('pre');
+  pre.className = 'text-doc';
+  pre.textContent = text; // textContent, never innerHTML
+  frag.appendChild(pre);
+  if (bytes.length > MAX) frag.appendChild(messageEl('Preview truncated', 'Only the first 2 MB are shown.'));
+}
+
+async function renderDocx(bytes, frag, allowDownload) {
+  await loadScript(MAMMOTH);
+  const { value: html } = await window.mammoth.convertToHtml({ arrayBuffer: bytes.slice().buffer });
+  const iframe = document.createElement('iframe');
+  // No scripts can run in here (sender-controlled content), but we allow
+  // same-origin so the page can size the frame and block right-click inside.
+  iframe.setAttribute('sandbox', 'allow-same-origin');
+  iframe.srcdoc = `<!doctype html><meta charset="utf-8"><style>
+    body{font:15px/1.65 Georgia,serif;color:#161616;padding:44px 52px;max-width:760px;margin:0 auto;-webkit-user-select:none;user-select:none}
+    img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:4px 8px}
+    @media print{body{display:none}}</style><body>${html}</body>`;
+  iframe.addEventListener('load', () => {
+    try {
+      const doc = iframe.contentDocument;
+      iframe.style.height = `${doc.documentElement.scrollHeight + 20}px`;
+      if (!allowDownload) {
+        doc.addEventListener('contextmenu', blockEvent);
+        doc.addEventListener('copy', blockEvent);
+        doc.addEventListener('keydown', blockShortcuts);
+      }
+    } catch (_) { /* ignore */ }
+  });
+  frag.appendChild(iframe);
 }
 
 // ---------------------------------------------------------------------
@@ -303,101 +1400,171 @@ async function runAccessFlow(doc) {
 
 let selectedFile = null;
 let viewLimit = 3;
+let expiresIn = 0;
+let receiver = null; // resolved { username, address, public_key }
 
-const dropzone = document.getElementById('dropzone');
-const fileInput = document.getElementById('file-input');
+const dropzone = $('dropzone');
+const fileInput = $('file-input');
 
 dropzone.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', () => {
-  if (fileInput.files.length > 0) setSelectedFile(fileInput.files[0]);
-});
-dropzone.addEventListener('dragover', (e) => {
-  e.preventDefault();
-  dropzone.classList.add('dragover');
-});
+dropzone.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && fileInput.click());
+fileInput.addEventListener('change', () => fileInput.files.length && setSelectedFile(fileInput.files[0]));
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
 dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
 dropzone.addEventListener('drop', (e) => {
   e.preventDefault();
   dropzone.classList.remove('dragover');
-  if (e.dataTransfer.files.length > 0) setSelectedFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length) setSelectedFile(e.dataTransfer.files[0]);
 });
 
 function setSelectedFile(file) {
   selectedFile = file;
-  dropzone.textContent = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
-  dropzone.classList.add('has-file');
+  dropzone.hidden = true;
+  const chip = $('file-chip');
+  chip.hidden = false;
+  chip.innerHTML = `
+    ${fileIconHtml(file.name)}
+    <div class="fc-info"><strong>${escapeHtml(file.name)}</strong><small>${formatSize(file.size)}</small></div>
+    <button type="button" id="file-remove" aria-label="Remove file">${ico('x')}</button>`;
+  $('file-remove').onclick = clearSelectedFile;
+  updateDownloadHint();
+  updateSummary();
 }
 
-document.getElementById('view-limit-minus').addEventListener('click', () => {
+function clearSelectedFile() {
+  selectedFile = null;
+  fileInput.value = '';
+  $('file-chip').hidden = true;
+  dropzone.hidden = false;
+  updateDownloadHint();
+  updateSummary();
+}
+
+$('view-limit-minus').addEventListener('click', () => {
   viewLimit = Math.max(1, viewLimit - 1);
-  document.getElementById('view-limit-count').textContent = viewLimit;
+  $('view-limit-count').textContent = viewLimit;
+  updateSummary();
 });
-document.getElementById('view-limit-plus').addEventListener('click', () => {
+$('view-limit-plus').addEventListener('click', () => {
   viewLimit = Math.min(20, viewLimit + 1);
-  document.getElementById('view-limit-count').textContent = viewLimit;
+  $('view-limit-count').textContent = viewLimit;
+  updateSummary();
 });
 
-document.getElementById('send-button').addEventListener('click', async () => {
-  const statusEl = document.getElementById('send-status');
-  const receiverAddress = document.getElementById('receiver-input').value.trim();
-  const sendButton = document.getElementById('send-button');
+function updateSummary() {
+  const box = $('send-summary');
+  const typed = $('receiver-input').value.trim().replace(/^@/, '');
+  if (!selectedFile || !typed) { box.hidden = true; return; }
+  const expiry = document.querySelector('#expiry-chips .chip.active')?.textContent || 'Never';
+  box.hidden = false;
+  box.innerHTML = `${ico('file')}<span>Sending <b>${escapeHtml(selectedFile.name)}</b> to <b>@${escapeHtml(typed)}</b></span>
+    <span class="sep">·</span><span>${viewLimit} view${viewLimit === 1 ? '' : 's'}</span>
+    <span class="sep">·</span><span>${$('allow-download').checked ? 'download allowed' : 'view only'}</span>
+    <span class="sep">·</span><span>${expiry === 'Never' ? 'never expires' : `expires in ${expiry.toLowerCase()}`}</span>`;
+}
 
-  if (!receiverAddress.startsWith('0x') || receiverAddress.length !== 42) {
-    statusEl.innerHTML = `<div class="status-card error">Enter a valid receiver address (0x followed by 40 hex characters).</div>`;
-    return;
+function updateDownloadHint() {
+  const on = $('allow-download').checked;
+  let msg = on
+    ? 'On — the receiver will be able to save a copy to their device.'
+    : 'Off — the receiver can only read it inside SafeDox.';
+  if (!on && selectedFile && !viewKind(selectedFile.name)) {
+    msg = 'This file type can’t be previewed, so turn this on or the receiver won’t be able to open it.';
   }
-  if (!selectedFile) {
-    statusEl.innerHTML = `<div class="status-card error">Choose a document first.</div>`;
+  $('download-hint').textContent = msg;
+}
+$('allow-download').addEventListener('change', () => { updateDownloadHint(); updateSummary(); });
+$('receiver-input').addEventListener('input', () => {
+  const el = $('receiver-input');
+  if (el.value.startsWith('@')) el.value = el.value.replace(/^@+/, ''); // the @ is already shown as a prefix
+  updateSummary();
+});
+
+document.querySelectorAll('#expiry-chips .chip').forEach((chip) =>
+  chip.addEventListener('click', () => {
+    document.querySelectorAll('#expiry-chips .chip').forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    expiresIn = Number(chip.dataset.secs);
+    updateSummary();
+  }),
+);
+
+// Live username check
+let lookupTimer = null;
+$('receiver-input').addEventListener('input', () => {
+  const name = $('receiver-input').value.trim().replace(/^@/, '');
+  const box = $('receiver-lookup');
+  receiver = null;
+  clearTimeout(lookupTimer);
+  if (!name) { box.className = 'lookup'; box.innerHTML = ''; return; }
+  box.className = 'lookup wait';
+  box.innerHTML = '<div class="spinner"></div>Looking up…';
+  lookupTimer = setTimeout(async () => {
+    try {
+      const user = await api.getUser(name);
+      if ($('receiver-input').value.trim().replace(/^@/, '') !== name) return; // stale
+      receiver = user;
+      box.className = 'lookup ok';
+      box.innerHTML = `${ico('check')}Found <b>@${escapeHtml(user.username)}</b>`;
+    } catch (e) {
+      if ($('receiver-input').value.trim().replace(/^@/, '') !== name) return;
+      box.className = 'lookup bad';
+      box.innerHTML = `${ico('alert')}No user named “${escapeHtml(name)}”`;
+    }
+  }, 350);
+});
+
+$('send-button').addEventListener('click', async () => {
+  const statusEl = $('send-status');
+  const sendButton = $('send-button');
+  const typed = $('receiver-input').value.trim().replace(/^@/, '');
+  const allowDownload = $('allow-download').checked;
+
+  if (!selectedFile) { statusEl.innerHTML = status.error('Choose a document first.'); return; }
+  if (!typed) { statusEl.innerHTML = status.error('Enter the receiver’s username.'); return; }
+  if (!allowDownload && !viewKind(selectedFile.name)) {
+    statusEl.innerHTML = status.error('This file type can’t be previewed in SafeDox. Turn on “Allow download”, or send a PDF, image, text or .docx file.');
     return;
   }
 
   sendButton.disabled = true;
-
   try {
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Looking up receiver's public key…</div>`;
-    const receiverPublicKey = await api.getPublicKey(receiverAddress);
+    statusEl.innerHTML = status.info('Finding recipient…');
+    const user = receiver && receiver.username.toLowerCase() === typed.toLowerCase() ? receiver : await api.getUser(typed);
 
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Encrypting on this device…</div>`;
+    statusEl.innerHTML = status.info('Encrypting on this device…');
     const fileBytes = new Uint8Array(await selectedFile.arrayBuffer());
     const aesKey = sdcrypto.generateAesKeyBytes();
-    const wrappedKey = await sdcrypto.wrapAesKey(aesKey, receiverPublicKey);
+    const wrappedKey = await sdcrypto.wrapAesKey(aesKey, user.public_key);
     const ciphertext = await sdcrypto.encryptDocument(fileBytes, aesKey);
 
-    statusEl.innerHTML = `<div class="status-card info"><div class="spinner"></div>Uploading to IPFS &amp; recording on-chain…</div>`;
+    statusEl.innerHTML = status.info('Uploading to IPFS &amp; recording on-chain (this can take ~15 seconds)…');
     const result = await api.uploadDocument({
       ciphertext,
       wrappedKey,
       sender: identity.address,
-      receiver: receiverAddress,
+      receiver: user.address,
       viewLimit,
       filename: selectedFile.name,
+      allowDownload,
+      expiresIn,
     });
 
-    statusEl.innerHTML = `
-      <div class="status-card ok">
-        Document shared securely — doc #${result.doc_id}.<br>
-        <span style="font-family:var(--mono);font-size:12px">CID: ${result.cid}</span>
-      </div>`;
-
-    selectedFile = null;
-    dropzone.textContent = 'Click to choose a file, or drag one here';
-    dropzone.classList.remove('has-file');
-    document.getElementById('receiver-input').value = '';
+    statusEl.innerHTML = status.ok(
+      `Sent to <b>@${escapeHtml(user.username)}</b> — ${viewLimit} view${viewLimit === 1 ? '' : 's'}, ` +
+      `${allowDownload ? 'download allowed' : 'view only'}${expiresIn ? ', expires' : ''}.<br>` +
+      `<span style="font-family:var(--mono);font-size:12px;color:var(--text-muted)">CID: ${escapeHtml(result.cid)}</span>`,
+    );
+    toast('Document sent securely');
+    clearSelectedFile();
+    $('receiver-input').value = '';
+    $('receiver-lookup').innerHTML = '';
+    receiver = null;
   } catch (e) {
-    statusEl.innerHTML = `<div class="status-card error">${escapeHtml(e.message)}</div>`;
+    statusEl.innerHTML = status.error(e.message);
   } finally {
     sendButton.disabled = false;
   }
 });
-
-// ---------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------
-
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
-}
 
 bootstrap();

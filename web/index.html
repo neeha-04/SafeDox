@@ -2,109 +2,360 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>SafeDox</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>SafeDox — private document sharing</title>
+<meta name="description" content="Share documents that can't be copied away: encrypted on your device, view-only by default, limits enforced on-chain." />
+<meta name="theme-color" content="#0b101a" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="SafeDox" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<script>(function(){try{var p=localStorage.getItem("safedox-theme-pref")||localStorage.getItem("safedox-theme")||"system";var t=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;document.documentElement.dataset.theme=t;document.documentElement.dataset.themePref=p;var m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==="light"?"#f5f2ea":"#0b101a"}catch(e){document.documentElement.dataset.theme="dark"}})()</script>
+<link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="fonts/fonts.css" />
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 
-<div class="topbar">
-  <div class="wordmark"><span class="seal">S</span>SafeDox</div>
-  <div class="identity-chip" id="identity-chip" style="display:none" title="Click to copy your address">Loading identity…</div>
-</div>
+<div class="offline-bar" id="offline-bar" hidden><span data-icon="wifioff"></span>You're offline — showing saved data. Sending and opening documents need a connection.</div>
 
-<!-- AUTH GATE -->
-<div class="app" id="auth-gate">
-  <div class="tabs">
-    <button class="tab active" data-authtab="login">Log in</button>
-    <button class="tab" data-authtab="register">Create account</button>
-  </div>
+<!-- ============================ AUTH ============================ -->
+<main class="auth" id="auth-gate" hidden>
+  <button class="theme-toggle floating" data-theme-toggle aria-label="Switch light/dark mode"><span data-icon="sun" class="sun"></span><span data-icon="moon" class="moon"></span></button>
 
-  <div class="panel active" id="authpanel-login">
-    <h1>Welcome back</h1>
-    <p class="subtitle">Log in to reach the vault tied to your account on this device.</p>
-    <div class="field">
-      <label for="login-username">Username</label>
-      <input type="text" id="login-username" autocomplete="username" />
-    </div>
-    <div class="field">
-      <label for="login-password">Password</label>
-      <input type="password" id="login-password" autocomplete="current-password" />
-    </div>
-    <button class="primary" id="login-button">Log in</button>
-    <div id="login-status"></div>
-  </div>
+  <section class="auth-brand">
+    <div class="wordmark"><span class="seal">S</span>SafeDox</div>
 
-  <div class="panel" id="authpanel-register">
-    <h1>Create your vault</h1>
-    <p class="subtitle">Your encryption keys are generated right here in your browser and never leave this device — the account below is just how you'll log back in.</p>
-    <div class="field">
-      <label for="register-username">Username</label>
-      <input type="text" id="register-username" autocomplete="username" />
-    </div>
-    <div class="field">
-      <label for="register-password">Password</label>
-      <input type="password" id="register-password" autocomplete="new-password" />
-      <p class="hint">At least 6 characters.</p>
-    </div>
-    <button class="primary" id="register-button">Create account &amp; generate keys</button>
-    <div id="register-status"></div>
-  </div>
-</div>
-
-<!-- MAIN APP (hidden until logged in) -->
-<div class="app" id="main-app" style="display:none">
-  <div class="tabs">
-    <button class="tab active" data-tab="inbox">Inbox</button>
-    <button class="tab" data-tab="send">Send a document</button>
-    <button class="tab" id="logout-button" style="margin-left:auto">Log out</button>
-  </div>
-
-  <!-- INBOX -->
-  <div class="panel active" id="panel-inbox">
-    <h1>Documents shared with you</h1>
-    <p class="subtitle">Each one can be opened only as many times as its sender allowed. Once the count reaches zero, it's gone for good.</p>
-    <div id="inbox-content">
-      <div class="empty-state">Loading your inbox…</div>
-    </div>
-  </div>
-
-  <!-- SEND -->
-  <div class="panel" id="panel-send">
-    <h1>Send a document</h1>
-    <p class="subtitle">Encryption happens right here in your browser. Only the sealed result ever leaves this device.</p>
-
-    <div class="dropzone" id="dropzone">
-      Click to choose a file, or drag one here
-      <input type="file" id="file-input" style="display:none" />
+    <div class="hero-art" aria-hidden="true">
+      <svg viewBox="0 0 320 200" class="hero-svg">
+        <defs>
+          <linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".9"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".45"/></linearGradient>
+        </defs>
+        <circle cx="160" cy="100" r="86" class="ring r1"/><circle cx="160" cy="100" r="64" class="ring r2"/>
+        <g class="doc"><rect x="108" y="46" width="104" height="124" rx="10" class="doc-body"/><path d="M128 78h64M128 94h64M128 110h40" class="doc-lines"/></g>
+        <g class="lock"><rect x="170" y="112" width="52" height="42" rx="9" fill="url(#hg)"/><path d="M180 112v-9a16 16 0 0 1 32 0v9" class="shackle"/><circle cx="196" cy="131" r="5" class="keyhole"/><path d="M196 134v8" class="keyhole-line"/></g>
+        <circle cx="62" cy="50" r="4" class="spark s1"/><circle cx="268" cy="70" r="3" class="spark s2"/><circle cx="252" cy="162" r="4" class="spark s3"/>
+      </svg>
     </div>
 
-    <div class="field">
-      <label for="receiver-input">Receiver's SafeDox address</label>
-      <input type="text" id="receiver-input" placeholder="0x..." />
+    <h1 class="auth-headline">Share documents that<br />can't be copied away.</h1>
+    <ul class="feature-list">
+      <li><span class="fi" data-icon="shield"></span><div><strong>Encrypted on your device</strong><span>Files are sealed before they ever leave your browser.</span></div></li>
+      <li><span class="fi" data-icon="eye"></span><div><strong>View-only by default</strong><span>Receivers read inside SafeDox. Downloads happen only if you allow them.</span></div></li>
+      <li><span class="fi" data-icon="hash"></span><div><strong>Limits enforced on-chain</strong><span>View counts and revocation live in a smart contract, not on our word.</span></div></li>
+    </ul>
+    <button class="btn ghost" id="auth-learn"><span data-icon="book"></span>How does SafeDox work?</button>
+  </section>
+
+  <section class="auth-card">
+    <div class="segmented" role="tablist">
+      <button class="seg active" data-authtab="login" role="tab">Log in</button>
+      <button class="seg" data-authtab="register" role="tab">Create account</button>
     </div>
 
-    <div class="field">
-      <label>Maximum views before it locks forever</label>
-      <div class="stepper">
-        <button type="button" id="view-limit-minus">–</button>
-        <span class="count" id="view-limit-count">3</span>
-        <button type="button" id="view-limit-plus">+</button>
+    <div class="panel active" id="authpanel-login">
+      <h2>Welcome back</h2>
+      <p class="subtitle">Log in to open your vault.</p>
+      <div class="field">
+        <label for="login-username">Username</label>
+        <div class="input-wrap"><span class="prefix">@</span><input type="text" id="login-username" autocomplete="username" autocapitalize="none" spellcheck="false" /></div>
       </div>
-      <p class="hint">Enforced by the smart contract — not even SafeDox can override it once set.</p>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input type="password" id="login-password" autocomplete="current-password" />
+      </div>
+      <button class="btn primary block" id="login-button">Log in</button>
+      <div id="login-status"></div>
     </div>
 
-    <button class="primary" id="send-button">Encrypt &amp; send</button>
-    <div id="send-status"></div>
+    <div class="panel" id="authpanel-register">
+      <h2>Create your vault</h2>
+      <p class="subtitle">Pick a username — it becomes your permanent SafeDox address. People send documents to <b>@username</b>, nothing else to remember.</p>
+      <div class="field">
+        <label for="register-username">Username</label>
+        <div class="input-wrap"><span class="prefix">@</span><input type="text" id="register-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30" /></div>
+        <p class="hint">3–30 characters: letters, numbers, dot, dash, underscore.</p>
+      </div>
+      <div class="field">
+        <label for="register-password">Password</label>
+        <input type="password" id="register-password" autocomplete="new-password" />
+        <div class="strength" id="pw-strength" hidden>
+          <div class="meter"><i></i><i></i><i></i><i></i></div>
+          <div class="strength-label" id="pw-label"></div>
+          <ul class="pw-rules" id="pw-rules"></ul>
+        </div>
+        <p class="hint">Your encryption keys are generated in this browser and never leave it.</p>
+      </div>
+      <button class="btn primary block" id="register-button">Create account</button>
+      <div id="register-status"></div>
+    </div>
+  </section>
+</main>
+
+<!-- Full-screen "How it works" for visitors who haven't logged in yet -->
+<div class="sheet" id="about-sheet" hidden>
+  <div class="sheet-bar">
+    <div class="wordmark"><span class="seal">S</span>SafeDox</div>
+    <button class="btn secondary" id="about-close"><span data-icon="x"></span>Close</button>
   </div>
+  <div class="sheet-body" id="about-sheet-body"></div>
 </div>
 
-<!-- VIEW / CONFIRM MODAL -->
-<div class="modal-backdrop" id="view-modal">
-  <div class="modal">
-    <div id="view-modal-body"></div>
-  </div>
+<!-- ============================ APP ============================ -->
+<div id="main-app" hidden>
+  <header class="topbar">
+    <div class="wordmark"><span class="seal">S</span><span class="wm-text">SafeDox</span></div>
+
+    <nav class="nav" aria-label="Main">
+      <button class="nav-item active" data-tab="home"><span data-icon="home"></span><span class="nav-label">Home</span></button>
+      <button class="nav-item" data-tab="inbox"><span data-icon="inbox"></span><span class="nav-label">Inbox</span><span class="nav-badge" id="inbox-badge" hidden></span></button>
+      <button class="nav-item" data-tab="send"><span data-icon="send"></span><span class="nav-label">Send</span></button>
+      <button class="nav-item" data-tab="sent"><span data-icon="upload"></span><span class="nav-label">Sent</span></button>
+      <button class="nav-item" data-tab="learn"><span data-icon="book"></span><span class="nav-label">Learn</span></button>
+    </nav>
+
+    <button class="theme-toggle" data-theme-toggle aria-label="Switch light/dark mode"><span data-icon="sun" class="sun"></span><span data-icon="moon" class="moon"></span></button>
+
+    <div class="user-menu">
+      <button class="user-chip" id="user-chip" aria-haspopup="true">
+        <span class="avatar" id="user-avatar">?</span>
+        <span class="user-name" id="user-name"></span>
+      </button>
+      <div class="dropdown" id="user-dropdown" hidden>
+        <div class="dd-head">
+          <span class="avatar lg" id="dd-avatar">?</span>
+          <div><strong id="dd-name"></strong><small>Your SafeDox username</small></div>
+        </div>
+        <button class="dd-item" id="copy-username"><span data-icon="copy"></span>Copy my username</button>
+        <button class="dd-item" id="open-settings"><span data-icon="settings"></span>Settings</button>
+        <button class="dd-item" id="backup-key"><span data-icon="key"></span>Back up my key</button>
+        <div class="dd-addr" title="Permanent address"><span>Address</span><code id="dd-address"></code></div>
+        <button class="dd-item danger" id="logout-button"><span data-icon="logout"></span>Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app">
+    <div class="banner danger" id="version-banner" hidden></div>
+    <div class="banner" id="backup-banner" hidden></div>
+
+    <!-- HOME -->
+    <section class="panel active" id="panel-home"><div id="home-content"></div></section>
+
+    <!-- INBOX -->
+    <section class="panel" id="panel-inbox">
+      <div class="page-head">
+        <div>
+          <h1>Inbox</h1>
+          <p class="subtitle">Documents sent to you. Each opens only as many times as its sender allowed.</p>
+        </div>
+        <button class="btn ghost" id="refresh-inbox"><span data-icon="refresh"></span><span class="btn-label">Refresh</span></button>
+      </div>
+      <div class="toolbar" id="inbox-toolbar" hidden>
+        <div class="search"><span data-icon="search"></span><input type="text" id="inbox-search" placeholder="Search by file or sender" autocomplete="off" /></div>
+        <div class="chips" id="inbox-filters">
+          <button type="button" class="chip active" data-filter="all">All</button>
+          <button type="button" class="chip" data-filter="active">Ready to open</button>
+          <button type="button" class="chip" data-filter="done">Used / expired</button>
+        </div>
+      </div>
+      <div id="inbox-content"></div>
+    </section>
+
+    <!-- SEND -->
+    <section class="panel" id="panel-send">
+      <div class="page-head">
+        <div>
+          <h1>Send a document</h1>
+          <p class="subtitle">Encrypted in your browser. Only the sealed result leaves this device.</p>
+        </div>
+      </div>
+
+      <div class="card step">
+        <div class="step-num">1</div>
+        <div class="step-body">
+          <h3>Choose a file</h3>
+          <div class="dropzone" id="dropzone" tabindex="0">
+            <span class="dz-icon" data-icon="upload"></span>
+            <div class="dz-text"><strong>Click to choose a file</strong><span>or drag and drop it here</span></div>
+          </div>
+          <input type="file" id="file-input" hidden />
+          <div class="file-chip" id="file-chip" hidden></div>
+          <p class="hint">PDF, images, text and Word (.docx) can be viewed in-page. Other types can only be sent with downloads allowed.</p>
+        </div>
+      </div>
+
+      <div class="card step">
+        <div class="step-num">2</div>
+        <div class="step-body">
+          <h3>Who is it for?</h3>
+          <div class="input-wrap"><span class="prefix">@</span><input type="text" id="receiver-input" placeholder="username" autocapitalize="none" autocomplete="off" spellcheck="false" /></div>
+          <div class="lookup" id="receiver-lookup"></div>
+        </div>
+      </div>
+
+      <div class="card step">
+        <div class="step-num">3</div>
+        <div class="step-body">
+          <h3>Set the rules</h3>
+          <div class="rule">
+            <div>
+              <strong>Maximum views</strong>
+              <span>Locks forever after this many opens. Enforced by the smart contract.</span>
+            </div>
+            <div class="stepper">
+              <button type="button" id="view-limit-minus" aria-label="Fewer views">–</button>
+              <span class="count" id="view-limit-count">3</span>
+              <button type="button" id="view-limit-plus" aria-label="More views">+</button>
+            </div>
+          </div>
+          <div class="rule stack">
+            <strong style="display:block;font-size:14.5px;margin-bottom:3px">Expires</strong>
+            <span style="font-size:13px;color:var(--text-muted)">After this time the document can no longer be opened, even if views remain.</span>
+            <div class="chips" id="expiry-chips">
+              <button type="button" class="chip active" data-secs="0">Never</button>
+              <button type="button" class="chip" data-secs="3600">1 hour</button>
+              <button type="button" class="chip" data-secs="86400">24 hours</button>
+              <button type="button" class="chip" data-secs="604800">7 days</button>
+              <button type="button" class="chip" data-secs="2592000">30 days</button>
+            </div>
+          </div>
+          <div class="rule">
+            <div>
+              <strong>Allow download</strong>
+              <span id="download-hint">Off — the receiver can only read it inside SafeDox.</span>
+            </div>
+            <label class="switch"><input type="checkbox" id="allow-download" /><span class="slider"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="summary" id="send-summary" hidden></div>
+      <button class="btn primary block lg" id="send-button"><span data-icon="send"></span>Encrypt &amp; send</button>
+      <div id="send-status"></div>
+    </section>
+
+    <!-- SENT -->
+    <section class="panel" id="panel-sent">
+      <div class="page-head">
+        <div>
+          <h1>Sent</h1>
+          <p class="subtitle">Everything you've shared. Revoke a document at any time to lock it immediately.</p>
+        </div>
+        <button class="btn ghost" id="refresh-sent"><span data-icon="refresh"></span><span class="btn-label">Refresh</span></button>
+      </div>
+      <div id="sent-content"></div>
+    </section>
+
+    <!-- LEARN -->
+    <section class="panel" id="panel-learn"><div id="learn-content"></div></section>
+
+    <!-- SETTINGS -->
+    <section class="panel" id="panel-settings">
+      <div class="page-head"><div><h1>Settings</h1><p class="subtitle">Appearance, account and security.</p></div></div>
+
+      <div class="card setting-card">
+        <h3>Appearance</h3>
+        <div class="seg-row" id="theme-pref" role="radiogroup" aria-label="Theme">
+          <button type="button" class="seg-opt" data-pref="light"><span data-icon="sun"></span>Light</button>
+          <button type="button" class="seg-opt" data-pref="dark"><span data-icon="moon"></span>Dark</button>
+          <button type="button" class="seg-opt" data-pref="system"><span data-icon="monitor"></span>System</button>
+        </div>
+      </div>
+
+      <div class="card setting-card">
+        <h3>Account</h3>
+        <div class="acct">
+          <span class="avatar xl" id="set-avatar">?</span>
+          <div class="acct-info">
+            <strong id="set-username"></strong>
+            <small>Your permanent SafeDox address</small>
+            <code id="set-address"></code>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn secondary sm" id="set-copy-username"><span data-icon="copy"></span>Copy username</button>
+          <button class="btn secondary sm" id="set-copy-address"><span data-icon="copy"></span>Copy address</button>
+        </div>
+      </div>
+
+      <div class="card setting-card">
+        <h3>Change password</h3>
+        <div class="field"><label for="cp-old">Current password</label><input type="password" id="cp-old" autocomplete="current-password" /></div>
+        <div class="field">
+          <label for="cp-new">New password</label>
+          <input type="password" id="cp-new" autocomplete="new-password" />
+          <div class="strength" id="cp-strength" hidden>
+            <div class="meter"><i></i><i></i><i></i><i></i></div>
+            <div class="strength-label" id="cp-label"></div>
+            <ul class="pw-rules" id="cp-rules"></ul>
+          </div>
+        </div>
+        <div class="field"><label for="cp-confirm">Confirm new password</label><input type="password" id="cp-confirm" autocomplete="new-password" /></div>
+        <button class="btn primary" id="cp-button">Update password</button>
+        <div id="cp-status"></div>
+        <p class="hint">Changing your password doesn't affect your encryption key or the documents you've received.</p>
+      </div>
+
+      <div class="card setting-card">
+        <h3>Protection on received documents</h3>
+        <ul class="check-list">
+          <li><span data-icon="check"></span>Documents open inside SafeDox only — no download button unless the sender allowed it</li>
+          <li><span data-icon="check"></span>Right-click, copy, save and print shortcuts are blocked in the viewer</li>
+          <li><span data-icon="check"></span>A watermark with your username is overlaid while viewing</li>
+          <li><span data-icon="info"></span>No browser can stop screenshots or a phone camera — the watermark is there so leaks can be traced</li>
+        </ul>
+      </div>
+
+      <div class="card setting-card">
+        <h3>App</h3>
+        <div class="rule"><div><strong>Install SafeDox</strong><span id="install-hint">Add it to your home screen or desktop and open it like a normal app.</span></div><button class="btn secondary sm" id="install-app" hidden><span data-icon="smartphone"></span>Install</button></div>
+        <div class="rule"><div><strong>Saved data on this device</strong><span>Your last inbox and sent lists are kept for faster loading. Clearing them doesn't delete any documents.</span></div><button class="btn secondary sm" id="clear-cache"><span data-icon="trash"></span>Clear</button></div>
+        <div class="rule"><div><strong>Version</strong><span id="about-version">SafeDox web · —</span></div></div>
+      </div>
+
+      <div class="card setting-card danger-zone">
+        <h3>Log out</h3>
+        <p class="hint" style="margin:0 0 12px">Clears the encryption key saved in this browser. You'll need to log in again.</p>
+        <button class="btn danger sm" id="settings-logout"><span data-icon="logout"></span>Log out of this device</button>
+      </div>
+    </section>
+  </main>
 </div>
+
+<!-- ============================ MODAL ============================ -->
+<div class="modal-backdrop" id="view-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true"><div id="view-modal-body"></div></div>
+</div>
+
+<!-- ============================ VIEWER ============================ -->
+<div class="viewer" id="viewer" hidden>
+  <header class="viewer-bar">
+    <div class="viewer-title">
+      <span class="fi-file" id="viewer-icon"></span>
+      <div><strong id="viewer-name"></strong><small id="viewer-sub"></small></div>
+    </div>
+    <div class="viewer-tools" id="viewer-tools" hidden>
+      <button class="icon-btn" id="zoom-out" aria-label="Zoom out"><span data-icon="zoomout"></span></button>
+      <button class="zoom-level" id="zoom-level" aria-label="Fit to width">100%</button>
+      <button class="icon-btn" id="zoom-in" aria-label="Zoom in"><span data-icon="zoomin"></span></button>
+      <span class="page-chip" id="viewer-page" hidden></span>
+    </div>
+    <div class="viewer-actions">
+      <span class="badge viewonly" id="viewer-badge"></span>
+      <a class="btn secondary" id="viewer-download" hidden><span data-icon="download"></span>Download</a>
+      <button class="btn primary" id="viewer-close"><span data-icon="x"></span>Close</button>
+    </div>
+  </header>
+  <div class="viewer-stage" id="viewer-stage"></div>
+  <div class="watermark" id="viewer-watermark" aria-hidden="true"></div>
+</div>
+
+<div class="toasts" id="toasts"></div>
 
 <script type="module" src="app.js"></script>
 </body>
