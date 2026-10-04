@@ -90,6 +90,9 @@ def init_db() -> None:
     if "key_backup" not in existing_columns:
         # Password-encrypted copy of the user's private key. The server can't read it.
         conn.execute("ALTER TABLE users ADD COLUMN key_backup TEXT")
+    if "erased" not in wk_columns:
+        # 1 = the sender erased the file from IPFS (right to erasure). On-chain record is untouched.
+        conn.execute("ALTER TABLE wrapped_keys ADD COLUMN erased INTEGER NOT NULL DEFAULT 0")
     for col, ddl in (("sender", "TEXT"), ("receiver", "TEXT"), ("expires_at", "INTEGER")):
         if col not in wk_columns:
             conn.execute(f"ALTER TABLE wrapped_keys ADD COLUMN {col} {ddl}")
@@ -283,7 +286,7 @@ def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allo
 def get_wrapped_key(doc_id: int) -> dict | None:
     conn = get_connection()
     row = conn.execute(
-        "SELECT wrapped_key, filename, allow_download, expires_at FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
+        "SELECT wrapped_key, filename, allow_download, expires_at, erased FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
     ).fetchone()
     conn.close()
     if not row:
@@ -293,6 +296,7 @@ def get_wrapped_key(doc_id: int) -> dict | None:
         "filename": row["filename"],
         "allow_download": bool(row["allow_download"]),
         "expires_at": row["expires_at"],
+        "erased": bool(row["erased"]),
     }
 
 
@@ -303,14 +307,23 @@ def get_doc_meta(doc_ids: list[int]) -> dict:
     conn = get_connection()
     marks = ",".join("?" * len(doc_ids))
     rows = conn.execute(
-        f"SELECT doc_id, filename, allow_download, expires_at FROM wrapped_keys WHERE doc_id IN ({marks})",
+        f"SELECT doc_id, filename, allow_download, expires_at, erased FROM wrapped_keys WHERE doc_id IN ({marks})",
         list(doc_ids),
     ).fetchall()
     conn.close()
     return {
-        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"]}
+        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"], "erased": bool(r["erased"])}
         for r in rows
     }
+
+
+def mark_erased(doc_id: int) -> None:
+    """Right to erasure: flag the document as erased and destroy the stored
+    wrapped key too, so no key material for the erased file is retained."""
+    conn = get_connection()
+    conn.execute("UPDATE wrapped_keys SET erased = 1, wrapped_key = '' WHERE doc_id = ?", (doc_id,))
+    conn.commit()
+    conn.close()
 
 
 def get_sent_doc_ids(sender_address: str) -> list[int]:

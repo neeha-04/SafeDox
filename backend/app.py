@@ -71,7 +71,7 @@ from ipfs_service import IPFSError
 
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
-API_VERSION = 5
+API_VERSION = 6
 
 WEB_DIR = Path(__file__).parent.parent / "web"
 
@@ -310,6 +310,7 @@ def upload():
         return error_response("'view_limit' must be a positive integer")
 
     ciphertext_bytes = ciphertext_file.read()
+    _log_upload_evidence(ciphertext_bytes, ciphertext_file.filename)
 
     try:
         cid = ipfs_service.upload_ciphertext(ciphertext_bytes, filename=ciphertext_file.filename or "document.enc")
@@ -371,6 +372,21 @@ def _warm_up():
 threading.Thread(target=_warm_up, daemon=True).start()
 
 
+def _log_upload_evidence(data: bytes, filename: str | None) -> None:
+    """Evaluation Outcome 1 ("inspect Flask request payloads"): when
+    SAFEDOX_LOG_UPLOADS=1, print what Flask actually received for each
+    upload - size, byte entropy and the first bytes - so it can be shown
+    that the payload is indecipherable ciphertext. Metadata only: it never
+    logs file contents. Off by default."""
+    if os.environ.get("SAFEDOX_LOG_UPLOADS") != "1":
+        return
+    import math
+    from collections import Counter
+    n = len(data)
+    entropy = -sum(c / n * math.log2(c / n) for c in Counter(data).values()) if n else 0.0
+    print(f"[evidence] upload '{filename}': {n} bytes | entropy {entropy:.3f} bits/byte (8.0 = random) | first 16 bytes: {data[:16].hex()}", flush=True)
+
+
 def _read_docs(chain, doc_ids):
     """Reads on-chain info for many documents in parallel. Each read is a
     network round-trip to the RPC node, so doing them one by one made the
@@ -397,6 +413,7 @@ def sent(address):
         d["filename"] = m.get("filename", "")
         d["allow_download"] = m.get("allow_download", False)
         d["expires_at"] = m.get("expires_at")
+        d["erased"] = m.get("erased", False)
     return jsonify({"address": address, "documents": documents})
 
 
@@ -417,6 +434,7 @@ def inbox(address):
         d["filename"] = m.get("filename", "")
         d["allow_download"] = m.get("allow_download", False)
         d["expires_at"] = m.get("expires_at")
+        d["erased"] = m.get("erased", False)
 
     return jsonify({"address": address, "documents": documents})
 
@@ -433,6 +451,8 @@ def access():
     # Expiry is enforced by this server (not by the contract): refuse before
     # touching the chain, so no view is consumed.
     early = database.get_wrapped_key(int(doc_id))
+    if early and early.get("erased"):
+        return error_response("This file was erased from IPFS by the sender (right to erasure). The on-chain record remains.", 410)
     if early and early.get("expires_at") and time.time() > early["expires_at"]:
         return error_response("Access denied: this document has expired", 403)
 
@@ -507,6 +527,43 @@ def access():
             "views_remaining": updated_info["views_remaining"],
         }
     )
+
+
+@app.route("/api/erase", methods=["POST"])
+def erase():
+    """Right to erasure (docs: Expected Outcome 4). The SENDER unpins the
+    encrypted file from Pinata so it stops being available on IPFS. The
+    on-chain record (CID, parties, view history) is deliberately untouched:
+    that is the audit trail.
+    body: { "doc_id": int, "requester": "0x..." }"""
+    data = request.get_json(silent=True) or {}
+    doc_id = data.get("doc_id")
+    requester = data.get("requester")
+    if doc_id is None or not requester:
+        return error_response("'doc_id' and 'requester' are required")
+    try:
+        chain = get_chain()
+        info = chain.get_document_info(int(doc_id))
+    except BlockchainError as e:
+        return error_response(f"Blockchain read failed: {e}", 502)
+    if info["sender"].lower() != requester.lower():
+        return error_response("Only the sender can erase this document", 403)
+
+    existing = database.get_wrapped_key(int(doc_id))
+    if existing and existing.get("erased"):
+        return jsonify({"status": "already erased", "doc_id": int(doc_id), "cid": info["cid"]})
+    try:
+        ipfs_service.unpin(info["cid"])
+    except ipfs_service.IPFSError as e:
+        return error_response(f"Could not unpin from IPFS: {e}", 502)
+    database.mark_erased(int(doc_id))
+    _info_cache.pop(int(doc_id), None)
+    return jsonify({
+        "status": "erased",
+        "doc_id": int(doc_id),
+        "cid": info["cid"],
+        "note": "File unpinned from IPFS. The on-chain record is unchanged.",
+    })
 
 
 @app.route("/api/revoke", methods=["POST"])

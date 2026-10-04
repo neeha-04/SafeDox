@@ -199,7 +199,19 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => get
 // the "Back up my key" menu item, and automatic backups at sign-up/login.
 const FEATURE_KEY_BACKUP = false;
 
-const EXPECTED_API_VERSION = 5;
+// Features that are NOT in the SafeDox project documents (synopsis / documentation).
+// They are built but switched off so the app matches the specification exactly.
+// The documents deliberately position SafeDox against *time-based* expiry, so
+// expiry in particular is off. Flip any to true to bring it back.
+const FEATURES = {
+  expiry: false,         // time-based expiry (enforced by the Flask server, not on-chain)
+  notifications: false,  // polling, "New" pills, inbox badge
+  inboxSearch: false,    // search + filter chips in My Documents
+  welcomeTour: false,    // first-login tour
+  changePassword: false, // Settings > Change password
+};
+
+const EXPECTED_API_VERSION = 6;
 
 /** Warns on screen if the running Flask server is older than this web client. */
 async function checkBackendVersion() {
@@ -224,6 +236,8 @@ async function bootstrap() {
   applyTheme(getThemePref());
   initPwa();
   $('backup-key').hidden = !FEATURE_KEY_BACKUP;
+  $('expiry-rule').hidden = !FEATURES.expiry;
+  $('cp-card').hidden = !FEATURES.changePassword;
   const existing = await storage.loadIdentity();
   if (existing && existing.username) {
     identity = existing;
@@ -526,12 +540,13 @@ let inboxQuery = '';
 
 function docState(doc) {
   const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
-  return doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+  return doc.erased ? 'erased' : doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
 }
 
 // ---- "new document" tracking: which inbox items has this user already seen?
 const seenKey = () => `safedox-seen-${identity.address}`;
 function unseenIds(docs) {
+  if (!FEATURES.notifications) return new Set();
   const seen = readCache(seenKey());
   if (!seen) return new Set();
   const set = new Set(seen);
@@ -542,7 +557,7 @@ function markInboxSeen() {
   updateBadge();
 }
 function updateBadge() {
-  if (!identity) return;
+  if (!identity || !FEATURES.notifications) return;
   if (!readCache(seenKey())) writeCache(seenKey(), state.inbox.map((d) => d.doc_id)); // first run: nothing is "new"
   const n = unseenIds(state.inbox).size;
   const badge = $('inbox-badge');
@@ -590,7 +605,7 @@ function renderInbox(docs) {
 
 function paintInbox() {
   const container = $('inbox-content');
-  $('inbox-toolbar').hidden = inboxDocs.length === 0;
+  $('inbox-toolbar').hidden = !FEATURES.inboxSearch || inboxDocs.length === 0;
 
   if (inboxDocs.length === 0) {
     container.innerHTML = `
@@ -622,8 +637,10 @@ function paintInbox() {
 
   for (const doc of docs) {
     const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
-    const state = doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
-    const label = doc.revoked
+    const state = docState(doc);
+    const label = doc.erased
+      ? 'File erased by sender'
+      : doc.revoked
       ? 'Revoked by sender'
       : expired
       ? 'Expired'
@@ -775,9 +792,9 @@ function renderSent(docs) {
   list.className = 'doc-list';
   for (const doc of docs) {
     const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
-    const state = doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+    const state = docState(doc);
     const used = doc.view_limit - doc.views_remaining;
-    const label = { revoked: 'Revoked', expired: 'Expired', exhausted: 'All views used', active: 'Active' }[state];
+    const label = { erased: 'File erased', revoked: 'Revoked', expired: 'Expired', exhausted: 'All views used', active: 'Active' }[state];
     const to = doc.receiver_username ? `@${escapeHtml(doc.receiver_username)}` : escapeHtml(shorten(doc.receiver));
     const accessBadge = doc.allow_download
       ? `<span class="badge dl">${ico('download')}Download allowed</span>`
@@ -786,6 +803,7 @@ function renderSent(docs) {
 
     const card = document.createElement('div');
     card.className = `doc-card sent${state === 'active' ? '' : ' disabled'}`;
+    card.dataset.docId = doc.doc_id;
     card.innerHTML = `
       ${fileIconHtml(doc.filename)}
       <div class="doc-info">
@@ -795,12 +813,48 @@ function renderSent(docs) {
       </div>
       <div class="doc-side">
         <span class="doc-status ${state}">${label} · ${used}/${doc.view_limit} viewed</span>
-        ${state === 'active' ? `<button class="btn ghost sm" data-revoke="${doc.doc_id}">${ico('ban')}Revoke</button>` : ''}
+        <div class="btn-row end">
+          <button class="btn ghost sm" data-record="${doc.doc_id}">${ico('hash')}On-chain record</button>
+          ${state === 'active' ? `<button class="btn ghost sm" data-revoke="${doc.doc_id}">${ico('ban')}Revoke</button>` : ''}
+          ${doc.erased ? '' : `<button class="btn ghost sm" data-erase="${doc.doc_id}">${ico('trash')}Erase file</button>`}
+        </div>
       </div>`;
     list.appendChild(card);
   }
   container.innerHTML = '';
   container.appendChild(list);
+
+  container.querySelectorAll('[data-record]').forEach((btn) =>
+    btn.addEventListener('click', () => openRecordModal(docs.find((d) => d.doc_id === Number(btn.dataset.record)))),
+  );
+
+  container.querySelectorAll('[data-erase]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.erase);
+      openModal(`
+        <h2>Erase this file from IPFS?</h2>
+        <p>The encrypted file is <b>unpinned from Pinata</b> and stops being available — nobody, including the receiver, will be able to open it again. This is your right to erasure.</p>
+        <div class="notice">${ico('hash')}<div>The blockchain keeps the record that this document was shared (who, when, view limit and views used). That audit trail contains no document content and can't be removed.</div></div>
+        <div class="modal-actions">
+          <button class="btn secondary" id="m-cancel">Keep it</button>
+          <button class="btn danger" id="m-ok">Erase file</button>
+        </div>`);
+      $('m-cancel').onclick = closeModal;
+      $('m-ok').onclick = async () => {
+        $('m-ok').disabled = true;
+        $('m-ok').textContent = 'Erasing…';
+        try {
+          await api.eraseDocument(id, identity.address);
+          closeModal();
+          toast('File erased from IPFS — on-chain record kept');
+        } catch (e) {
+          openModal(`<h2>Could not erase</h2><p>${escapeHtml(e.message)}</p><div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+          $('m-close').onclick = closeModal;
+        }
+        loadSent();
+      };
+    }),
+  );
 
   container.querySelectorAll('[data-revoke]').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -828,6 +882,30 @@ function renderSent(docs) {
       };
     }),
   );
+}
+
+/** The permanent on-chain audit record for a document (what the smart contract stores). */
+function openRecordModal(doc) {
+  if (!doc) return;
+  const stateText = { erased: 'File erased from IPFS', revoked: 'Access revoked', expired: 'Expired', exhausted: 'View limit reached', active: 'Active' }[docState(doc)];
+  const who = (addr, name) => `${name ? `<b>@${escapeHtml(name)}</b><br>` : ''}<code>${escapeHtml(addr)}</code>`;
+  const row = (k, v) => `<div class="rec-row"><span>${k}</span><div>${v}</div></div>`;
+  openModal(`
+    <h2>On-chain record</h2>
+    <p>What the SafeDox smart contract stores on Ethereum Sepolia for this document.</p>
+    <div class="record">
+      ${row('Document ID', `#${doc.doc_id}`)}
+      ${row('File', escapeHtml(doc.filename || '—'))}
+      ${row('IPFS CID', `<code>${escapeHtml(doc.cid)}</code>`)}
+      ${row('Sender', who(doc.sender, doc.sender_username || (doc.sender.toLowerCase() === identity.address.toLowerCase() ? identity.username : '')))}
+      ${row('Receiver', who(doc.receiver, doc.receiver_username))}
+      ${row('Views', `${doc.view_limit - doc.views_remaining} used of ${doc.view_limit} (${doc.views_remaining} remaining)`)}
+      ${row('Shared', new Date(Number(doc.timestamp) * 1000).toLocaleString())}
+      ${row('Status', stateText)}
+    </div>
+    ${doc.erased ? `<div class="notice">${ico('check')}<div>The file was erased from IPFS, but this record remains intact — that's the audit trail.</div></div>` : ''}
+    <div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+  $('m-close').onclick = closeModal;
 }
 
 // ---------------------------------------------------------------------
@@ -929,11 +1007,11 @@ function renderHome() {
     <div class="greeting">
       <span class="eyebrow">${greetingWord()}</span>
       <h1>@${escapeHtml(identity.username)}</h1>
-      <p>${fresh ? `You have <b>${fresh}</b> new document${fresh === 1 ? '' : 's'} waiting.` : 'Your vault is up to date.'}</p>
+      <p>${fresh ? `You have <b>${fresh}</b> new document${fresh === 1 ? '' : 's'} waiting.` : ready ? `You have <b>${ready}</b> document${ready === 1 ? '' : 's'} ready to open.` : 'Your vault is up to date.'}</p>
     </div>
     ${installCard}
     <div class="stat-grid">
-      <div class="stat clickable${fresh ? ' hot' : ''}" data-go="inbox"><div class="s-icon">${ico('inbox')}</div><div class="s-num">${fresh}</div><div class="s-label">New in inbox</div></div>
+      ${FEATURES.notifications ? `<div class="stat clickable${fresh ? ' hot' : ''}" data-go="inbox"><div class="s-icon">${ico('inbox')}</div><div class="s-num">${fresh}</div><div class="s-label">New in inbox</div></div>` : ''}
       <div class="stat clickable" data-go="inbox"><div class="s-icon">${ico('eye')}</div><div class="s-num">${ready}</div><div class="s-label">Ready to open</div></div>
       <div class="stat clickable" data-go="sent"><div class="s-icon">${ico('send')}</div><div class="s-num">${liveShares}</div><div class="s-label">Active shares</div></div>
       <div class="stat"><div class="s-icon">${ico('hash')}</div><div class="s-num">${viewsUsed}</div><div class="s-label">Views used on yours</div></div>
@@ -941,8 +1019,8 @@ function renderHome() {
 
     <div class="section-title"><h2>Quick actions</h2></div>
     <div class="quick-grid">
-      <button class="quick primary-q" data-go="send"><div class="q-icon">${ico('send')}</div><div><strong>Send a document</strong><span>Encrypt and share with an @username.</span></div></button>
-      <button class="quick" data-go="inbox"><div class="q-icon">${ico('inbox')}</div><div><strong>Open inbox</strong><span>Read what people sent you.</span></div></button>
+      <button class="quick primary-q" data-go="send"><div class="q-icon">${ico('send')}</div><div><strong>Share a document</strong><span>Encrypt and share with an @username.</span></div></button>
+      <button class="quick" data-go="inbox"><div class="q-icon">${ico('inbox')}</div><div><strong>My Documents</strong><span>Read what people shared with you.</span></div></button>
       <button class="quick" data-go="learn"><div class="q-icon">${ico('book')}</div><div><strong>How it works</strong><span>The tech behind your privacy.</span></div></button>
     </div>
 
@@ -979,6 +1057,7 @@ let pollTimer = null;
 
 function startPolling() {
   stopPolling();
+  if (!FEATURES.notifications) return;
   pollTimer = setInterval(pollInbox, 60000);
 }
 function stopPolling() {
@@ -1073,6 +1152,7 @@ const TOUR = [
 ];
 
 function maybeShowWelcome() {
+  if (!FEATURES.welcomeTour) return;
   const key = `safedox-welcomed-${identity.username.toLowerCase()}`;
   let done = false;
   try { done = localStorage.getItem(key) === '1'; } catch (_) { /* ignore */ }
@@ -1460,7 +1540,7 @@ function updateSummary() {
   box.innerHTML = `${ico('file')}<span>Sending <b>${escapeHtml(selectedFile.name)}</b> to <b>@${escapeHtml(typed)}</b></span>
     <span class="sep">·</span><span>${viewLimit} view${viewLimit === 1 ? '' : 's'}</span>
     <span class="sep">·</span><span>${$('allow-download').checked ? 'download allowed' : 'view only'}</span>
-    <span class="sep">·</span><span>${expiry === 'Never' ? 'never expires' : `expires in ${expiry.toLowerCase()}`}</span>`;
+    ${FEATURES.expiry ? `<span class="sep">·</span><span>${expiry === 'Never' ? 'never expires' : `expires in ${expiry.toLowerCase()}`}</span>` : ''}`;
 }
 
 function updateDownloadHint() {
@@ -1551,8 +1631,8 @@ $('send-button').addEventListener('click', async () => {
     });
 
     statusEl.innerHTML = status.ok(
-      `Sent to <b>@${escapeHtml(user.username)}</b> — ${viewLimit} view${viewLimit === 1 ? '' : 's'}, ` +
-      `${allowDownload ? 'download allowed' : 'view only'}${expiresIn ? ', expires' : ''}.<br>` +
+      `Document shared! <b>${viewLimit} view${viewLimit === 1 ? '' : 's'} remaining</b> for <b>@${escapeHtml(user.username)}</b> ` +
+      `(${allowDownload ? 'download allowed' : 'view only'}).<br>` +
       `<span style="font-family:var(--mono);font-size:12px;color:var(--text-muted)">CID: ${escapeHtml(result.cid)}</span>`,
     );
     toast('Document sent securely');

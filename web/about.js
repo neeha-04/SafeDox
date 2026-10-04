@@ -54,7 +54,7 @@ const FEATURES = [
   ['eye', 'View-only by default', 'Documents open inside the app with no download. Senders can opt in to downloads per document.'],
   ['hash', 'View limits on-chain', 'A smart contract counts every open. When the allowance hits zero, the document is locked for good.'],
   ['ban', 'Instant revoke', 'Changed your mind? Revoke from the Sent tab and access ends immediately.'],
-  ['clock', 'Expiry dates', 'Set a document to expire after an hour, a day, a week or a month — even with views left.'],
+  ['trash', 'Right to erasure', 'Senders can erase the encrypted file from IPFS at any time. The on-chain record stays as a permanent audit trail.'],
   ['fingerprint', 'Tamper detection', 'Every document is checked against its on-chain fingerprint before it opens.'],
   ['at', 'Send to @usernames', 'No long addresses. Pick a username once; people send to it forever.'],
   ['smartphone', 'Installable app', 'Add SafeDox to your home screen or desktop. It opens full-screen and works offline for the interface.'],
@@ -68,6 +68,7 @@ const FAQ = [
   ['Can someone still take a screenshot?', 'Yes, honestly. No website can stop screenshots or a phone camera. SafeDox blocks easy copying (save, print, copy, right-click) and watermarks every page with the viewer’s username so any leak can be traced back.'],
   ['Does closing the viewer give my view back?', 'No. Opening a document uses one view, and that is recorded permanently on-chain. That’s what makes the limit trustworthy.'],
   ['What if I log in on a new device?', 'Your encryption key lives in the browser where you signed up. On a new device you can set up a fresh key, but documents sent to your old key can only be opened on the original device.'],
+  ['What happens when a sender erases a file?', 'The encrypted file is unpinned from IPFS, so it stops being available and can no longer be opened. The blockchain keeps the record that it was shared — who sent it, who received it, and how many views were used — as a permanent audit trail. That record contains no document content.'],
   ['Which files can be viewed?', 'PDFs, images (PNG, JPG, GIF, WebP), text-based files and Word (.docx). Other types can only be sent if the sender allows downloading.'],
 ];
 
@@ -137,7 +138,7 @@ export function renderAbout(container, options = {}) {
         <div class="honest-icon">${ico('camera')}</div>
         <div>
           <h2>What SafeDox can't do</h2>
-          <p>A document that can be <em>seen</em> can always be photographed. SafeDox makes casual copying hard, makes every leak traceable with a watermark, and gives you hard controls — limits, expiry, revoke — over who can open a document at all. It doesn't replace trust in the people you share with.</p>
+          <p>A document that can be <em>seen</em> can always be photographed. SafeDox makes casual copying hard, makes every leak traceable with a watermark, and gives you hard controls — view limits and revoke — over who can open a document at all. It doesn't replace trust in the people you share with.</p>
         </div>
       </section>
 

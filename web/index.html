@@ -150,8 +150,8 @@
     <section class="panel" id="panel-inbox">
       <div class="page-head">
         <div>
-          <h1>Inbox</h1>
-          <p class="subtitle">Documents sent to you. Each opens only as many times as its sender allowed.</p>
+          <h1>My Documents</h1>
+          <p class="subtitle">Documents shared with you. Each opens only as many times as its sender allowed.</p>
         </div>
         <button class="btn ghost" id="refresh-inbox"><span data-icon="refresh"></span><span class="btn-label">Refresh</span></button>
       </div>
@@ -170,7 +170,7 @@
     <section class="panel" id="panel-send">
       <div class="page-head">
         <div>
-          <h1>Send a document</h1>
+          <h1>Share a document</h1>
           <p class="subtitle">Encrypted in your browser. Only the sealed result leaves this device.</p>
         </div>
       </div>
@@ -213,7 +213,7 @@
               <button type="button" id="view-limit-plus" aria-label="More views">+</button>
             </div>
           </div>
-          <div class="rule stack">
+          <div class="rule stack" id="expiry-rule" hidden>
             <strong style="display:block;font-size:14.5px;margin-bottom:3px">Expires</strong>
             <span style="font-size:13px;color:var(--text-muted)">After this time the document can no longer be opened, even if views remain.</span>
             <div class="chips" id="expiry-chips">
@@ -235,7 +235,7 @@
       </div>
 
       <div class="summary" id="send-summary" hidden></div>
-      <button class="btn primary block lg" id="send-button"><span data-icon="send"></span>Encrypt &amp; send</button>
+      <button class="btn primary block lg" id="send-button"><span data-icon="send"></span>Send securely</button>
       <div id="send-status"></div>
     </section>
 
@@ -283,7 +283,7 @@
         </div>
       </div>
 
-      <div class="card setting-card">
+      <div class="card setting-card" id="cp-card" hidden>
         <h3>Change password</h3>
         <div class="field"><label for="cp-old">Current password</label><input type="password" id="cp-old" autocomplete="current-password" /></div>
         <div class="field">

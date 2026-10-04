@@ -155,6 +155,16 @@ export class Api {
     return this._handle(res);
   }
 
+  /** Right to erasure: sender unpins the encrypted file from IPFS. On-chain record stays. */
+  async eraseDocument(docId, requester) {
+    const res = await fetch(`${this.baseUrl}/api/erase`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doc_id: docId, requester }),
+    });
+    return this._handle(res);
+  }
+
   async revokeDocument(docId, requester) {
     const res = await fetch(`${this.baseUrl}/api/revoke`, {
       method: 'POST',
