@@ -21,7 +21,7 @@ Source: `Synopsis.pdf` and `SafeDox_Project_Documentation.pdf` (Objectives 1–4
 ## Your own requests (not in the PDFs)
 Auto-open Chrome, view-only by default with sender-enabled download, usernames, light/dark mode, password strength + show/hide, "How it works" tab, installable app.
 
-## Extras built earlier, now switched OFF (not in the documents)
-Time-based expiry, new-document notifications/badge, inbox search and filters, welcome tour, change password, key backup.
-They are flags at the top of `web/app.js` (`FEATURES`, `FEATURE_KEY_BACKUP`); set one to `true` to bring it back.
-Expiry in particular contradicts the documents, which present time-only expiry as a weakness of other platforms.
+## Extras beyond the documents (all switched ON at your request)
+Encryption-key backup (log in on any browser/device and keep your documents), time-based expiry, new-document notifications and badge, inbox search and filters, welcome tour, change password.
+Each is a flag at the top of `web/app.js` (`FEATURES`, `FEATURE_KEY_BACKUP`); set one to `false` to hide it.
+Note for your viva: expiry is enforced by the Flask server, **not** the smart contract, and the documents present time-only expiry as a weakness of other platforms. Consider turning it off for the demo.

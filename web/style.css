@@ -640,3 +640,9 @@ input[type='text']:focus, input[type='password']:focus { outline: none; border-c
 @media (max-width: 720px) { .rec-row { grid-template-columns: 1fr; gap: 2px; } .doc-side .btn-row { justify-content: flex-start; } }
 .doc-card.sent.disabled { opacity: 1; }
 .doc-card.sent.disabled .doc-info, .doc-card.sent.disabled .fi-file, .doc-card.sent.disabled .doc-status { opacity: .65; }
+
+/* key backup + locked-to-previous-key */
+.key-status { margin: 0 0 14px; font-size: 14px; line-height: 1.6; color: var(--text-muted); }
+.key-status .badge { margin-right: 8px; }
+.doc-card.oldkey { border-color: var(--danger); }
+.doc-status.oldkey { color: var(--danger); }

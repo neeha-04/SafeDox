@@ -90,6 +90,10 @@ def init_db() -> None:
     if "key_backup" not in existing_columns:
         # Password-encrypted copy of the user's private key. The server can't read it.
         conn.execute("ALTER TABLE users ADD COLUMN key_backup TEXT")
+    if "wrap_pubkey" not in wk_columns:
+        # The receiver public key the AES key was wrapped with. Lets the app tell, BEFORE a view is
+        # used, that a document is locked to a key the receiver no longer has.
+        conn.execute("ALTER TABLE wrapped_keys ADD COLUMN wrap_pubkey TEXT")
     if "erased" not in wk_columns:
         # 1 = the sender erased the file from IPFS (right to erasure). On-chain record is untouched.
         conn.execute("ALTER TABLE wrapped_keys ADD COLUMN erased INTEGER NOT NULL DEFAULT 0")
@@ -272,12 +276,13 @@ def verify_login(username: str, password: str) -> dict:
 
 
 def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allow_download: bool = False,
-                     sender: str = "", receiver: str = "", expires_at: int | None = None) -> None:
+                     sender: str = "", receiver: str = "", expires_at: int | None = None,
+                     wrap_pubkey: str | None = None) -> None:
     conn = get_connection()
     conn.execute(
-        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at),
+        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at, wrap_pubkey) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at, wrap_pubkey),
     )
     conn.commit()
     conn.close()
@@ -307,12 +312,12 @@ def get_doc_meta(doc_ids: list[int]) -> dict:
     conn = get_connection()
     marks = ",".join("?" * len(doc_ids))
     rows = conn.execute(
-        f"SELECT doc_id, filename, allow_download, expires_at, erased FROM wrapped_keys WHERE doc_id IN ({marks})",
+        f"SELECT doc_id, filename, allow_download, expires_at, erased, wrap_pubkey FROM wrapped_keys WHERE doc_id IN ({marks})",
         list(doc_ids),
     ).fetchall()
     conn.close()
     return {
-        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"], "erased": bool(r["erased"])}
+        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"], "erased": bool(r["erased"]), "wrap_pubkey": r["wrap_pubkey"]}
         for r in rows
     }
 
@@ -322,6 +327,21 @@ def mark_erased(doc_id: int) -> None:
     wrapped key too, so no key material for the erased file is retained."""
     conn = get_connection()
     conn.execute("UPDATE wrapped_keys SET erased = 1, wrapped_key = '' WHERE doc_id = ?", (doc_id,))
+    conn.commit()
+    conn.close()
+
+
+def docs_missing_sender() -> list[int]:
+    """Documents saved before sender tracking existed (no sender recorded)."""
+    conn = get_connection()
+    rows = conn.execute("SELECT doc_id FROM wrapped_keys WHERE sender IS NULL OR sender = ''").fetchall()
+    conn.close()
+    return [r["doc_id"] for r in rows]
+
+
+def set_parties(doc_id: int, sender: str, receiver: str) -> None:
+    conn = get_connection()
+    conn.execute("UPDATE wrapped_keys SET sender = ?, receiver = ? WHERE doc_id = ?", (sender.lower(), receiver.lower(), doc_id))
     conn.commit()
     conn.close()
 

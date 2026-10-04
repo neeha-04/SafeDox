@@ -71,7 +71,7 @@ from ipfs_service import IPFSError
 
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
-API_VERSION = 6
+API_VERSION = 7
 
 WEB_DIR = Path(__file__).parent.parent / "web"
 
@@ -327,6 +327,7 @@ def upload():
     database.save_wrapped_key(
         doc_id, wrapped_key_b64, filename=ciphertext_file.filename or "", allow_download=allow_download,
         sender=sender, receiver=receiver, expires_at=expires_at,
+        wrap_pubkey=database.get_public_key(receiver),
     )
 
     return jsonify({"doc_id": doc_id, "cid": cid, "view_limit": view_limit, "allow_download": allow_download, "expires_at": expires_at})
@@ -361,10 +362,29 @@ def _cached_inbox(chain, address):
     return list(ids)
 
 
+_backfill_done = False
+
+
+def _backfill_parties(chain) -> None:
+    """Older rows have no sender/receiver, so those documents were missing from the Sent
+    tab. The contract knows both parties, so read them back once and fill the gaps."""
+    global _backfill_done
+    if _backfill_done:
+        return
+    ok = True
+    for doc_id in database.docs_missing_sender():
+        try:
+            info = chain.get_document_info(doc_id)
+            database.set_parties(doc_id, info["sender"], info["receiver"])
+        except Exception:
+            ok = False  # try again next time (e.g. RPC hiccup)
+    _backfill_done = ok
+
+
 def _warm_up():
     """Opens the RPC connection at startup so the first page load isn't the one paying for it."""
     try:
-        get_chain()
+        _backfill_parties(get_chain())
     except Exception:
         pass  # surfaces properly on the first real request
 
@@ -400,6 +420,10 @@ def _read_docs(chain, doc_ids):
 @app.route("/api/sent/<address>", methods=["GET"])
 def sent(address):
     """Documents this address has sent, with live on-chain status."""
+    try:
+        _backfill_parties(get_chain())  # recover Sent history for documents sent before it was tracked
+    except Exception:
+        pass
     doc_ids = database.get_sent_doc_ids(address)
     try:
         documents = _read_docs(get_chain(), doc_ids)
@@ -428,7 +452,11 @@ def inbox(address):
 
     names = database.usernames_for_addresses([d["sender"] for d in documents])
     meta = database.get_doc_meta([d["doc_id"] for d in documents])
+    current_key = database.get_public_key(address)
     for d in documents:
+        wp = meta.get(d["doc_id"], {}).get("wrap_pubkey")
+        # None = unknown (older document) -> treated as fine; False = locked to a key this user no longer has
+        d["key_ok"] = None if not wp or not current_key else (wp == current_key)
         d["sender_username"] = names.get(d["sender"].lower())
         m = meta.get(d["doc_id"], {})
         d["filename"] = m.get("filename", "")

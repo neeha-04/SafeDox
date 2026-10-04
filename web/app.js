@@ -195,23 +195,24 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => get
 // Bootstrap
 // ---------------------------------------------------------------------
 
-// Key backup is switched off for now. Set to true to bring back the banner,
+// Key backup keeps your encryption key recoverable (encrypted with your password) so you
+// can log in on any device/browser and still open your documents. Set false to disable the banner,
 // the "Back up my key" menu item, and automatic backups at sign-up/login.
-const FEATURE_KEY_BACKUP = false;
+const FEATURE_KEY_BACKUP = true;
 
 // Features that are NOT in the SafeDox project documents (synopsis / documentation).
 // They are built but switched off so the app matches the specification exactly.
 // The documents deliberately position SafeDox against *time-based* expiry, so
 // expiry in particular is off. Flip any to true to bring it back.
 const FEATURES = {
-  expiry: false,         // time-based expiry (enforced by the Flask server, not on-chain)
-  notifications: false,  // polling, "New" pills, inbox badge
-  inboxSearch: false,    // search + filter chips in My Documents
-  welcomeTour: false,    // first-login tour
-  changePassword: false, // Settings > Change password
+  expiry: true,         // time-based expiry (enforced by the Flask server, not on-chain)
+  notifications: true,  // polling, "New" pills, inbox badge
+  inboxSearch: true,    // search + filter chips in My Documents
+  welcomeTour: true,    // first-login tour
+  changePassword: true, // Settings > Change password
 };
 
-const EXPECTED_API_VERSION = 6;
+const EXPECTED_API_VERSION = 7;
 
 /** Warns on screen if the running Flask server is older than this web client. */
 async function checkBackendVersion() {
@@ -403,6 +404,9 @@ $('login-button').addEventListener('click', async () => {
         await api.rekey(name, password, publicKeyHex);
         identity = { address: account.address, publicKeyHex, privateKeyJwk, username: name };
         await storage.saveIdentity(identity);
+        if (FEATURE_KEY_BACKUP) {
+          try { await api.saveKeyBackup(name, password, await sdcrypto.encryptKeyBackup(privateKeyJwk, password)); } catch (_) { /* banner will offer it */ }
+        }
         statusEl.innerHTML = '';
         await enterApp();
       } catch (e) {
@@ -540,7 +544,7 @@ let inboxQuery = '';
 
 function docState(doc) {
   const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
-  return doc.erased ? 'erased' : doc.revoked ? 'revoked' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
+  return doc.erased ? 'erased' : doc.revoked ? 'revoked' : doc.key_ok === false ? 'oldkey' : expired ? 'expired' : doc.views_remaining <= 0 ? 'exhausted' : 'active';
 }
 
 // ---- "new document" tracking: which inbox items has this user already seen?
@@ -642,6 +646,8 @@ function paintInbox() {
       ? 'File erased by sender'
       : doc.revoked
       ? 'Revoked by sender'
+      : doc.key_ok === false
+      ? 'Locked to your previous key'
       : expired
       ? 'Expired'
       : doc.views_remaining <= 0
@@ -664,7 +670,7 @@ function paintInbox() {
 
     const isNew = unseen.has(doc.doc_id);
     const card = document.createElement('div');
-    card.className = `doc-card ${state === 'active' ? 'clickable' : 'disabled'}${isNew ? ' new' : ''}`;
+    card.className = `doc-card ${state === 'active' ? 'clickable' : state === 'oldkey' ? 'clickable oldkey' : 'disabled'}${isNew ? ' new' : ''}`;
     card.innerHTML = `
       ${fileIconHtml(doc.filename)}
       <div class="doc-info">
@@ -673,6 +679,7 @@ function paintInbox() {
       </div>
       <div class="doc-side">${pips}<span class="doc-status ${state}">${label}</span></div>`;
     if (state === 'active') card.addEventListener('click', () => openConfirmModal(doc));
+    if (state === 'oldkey') card.addEventListener('click', () => openOldKeyModal(doc));
     list.appendChild(card);
   }
   container.innerHTML = '';
@@ -682,6 +689,16 @@ function paintInbox() {
 // ---------------------------------------------------------------------
 // Open flow: confirm → decrypt → in-page viewer
 // ---------------------------------------------------------------------
+
+/** The document was encrypted for an encryption key this account no longer has. Opening it would waste a view. */
+function openOldKeyModal(doc) {
+  openModal(`
+    <h2>Locked to your previous key</h2>
+    <p><b>${escapeHtml(doc.filename || `Document #${doc.doc_id}`)}</b> was encrypted for the encryption key you had before you set up this browser. That key can't be recovered, so this document can't be opened.</p>
+    <div class="notice warn">${ico('alert')}<div>No view has been used. Ask <b>${doc.sender_username ? `@${escapeHtml(doc.sender_username)}` : 'the sender'}</b> to share it again — new documents will open normally, and your key is now backed up.</div></div>
+    <div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+  $('m-close').onclick = closeModal;
+}
 
 function openConfirmModal(doc) {
   const name = doc.filename || `Document #${doc.doc_id}`;
@@ -887,7 +904,7 @@ function renderSent(docs) {
 /** The permanent on-chain audit record for a document (what the smart contract stores). */
 function openRecordModal(doc) {
   if (!doc) return;
-  const stateText = { erased: 'File erased from IPFS', revoked: 'Access revoked', expired: 'Expired', exhausted: 'View limit reached', active: 'Active' }[docState(doc)];
+  const stateText = { oldkey: 'Locked to a previous key', erased: 'File erased from IPFS', revoked: 'Access revoked', expired: 'Expired', exhausted: 'View limit reached', active: 'Active' }[docState(doc)];
   const who = (addr, name) => `${name ? `<b>@${escapeHtml(name)}</b><br>` : ''}<code>${escapeHtml(addr)}</code>`;
   const row = (k, v) => `<div class="rec-row"><span>${k}</span><div>${v}</div></div>`;
   openModal(`
@@ -912,12 +929,21 @@ function openRecordModal(doc) {
 // Key backup
 // ---------------------------------------------------------------------
 
+function showBackupStatus(has) {
+  $('key-status').innerHTML = has
+    ? `<span class="badge dl">${ico('check')}Backed up</span> Your key is saved (encrypted with your password). You can log in on any device and open your documents.`
+    : `<span class="badge warn">${ico('alert')}Not backed up</span> Logging in on another device, or after logging out, would make your received documents unreadable.`;
+  $('key-backup-label').textContent = has ? 'Update backup' : 'Back up now';
+}
+
 async function checkBackupBanner() {
   const banner = $('backup-banner');
   banner.hidden = true;
+  $('key-card').hidden = !FEATURE_KEY_BACKUP;
   if (!FEATURE_KEY_BACKUP) return;
   try {
     const user = await api.getUser(identity.username);
+    showBackupStatus(user.has_backup);
     if (user.has_backup) return;
   } catch (_) {
     return;
@@ -949,6 +975,7 @@ function openBackupModal() {
       await api.saveKeyBackup(identity.username, pw, await sdcrypto.encryptKeyBackup(identity.privateKeyJwk, pw));
       closeModal();
       $('backup-banner').hidden = true;
+      showBackupStatus(true);
       toast('Key backed up');
     } catch (e) {
       $('backup-status').innerHTML = status.error(e.message);
@@ -959,6 +986,7 @@ function openBackupModal() {
   $('backup-pw').addEventListener('keydown', (e) => e.key === 'Enter' && go());
 }
 $('backup-key').addEventListener('click', openBackupModal);
+$('key-backup-btn').addEventListener('click', openBackupModal);
 
 // ---------------------------------------------------------------------
 // Home dashboard
@@ -1177,7 +1205,7 @@ function maybeShowWelcome() {
     $('tour-skip').onclick = () => { if (last) { step--; draw(); } else finish(); };
     $('tour-next').onclick = () => { if (last) finish(); else { step++; draw(); } };
   };
-  setTimeout(draw, 500);
+  setTimeout(() => { if ($('view-modal').hidden) draw(); }, 500); // never replace a dialog the user already opened
 }
 
 // ---------------------------------------------------------------------
