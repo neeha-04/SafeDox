@@ -64,26 +64,39 @@ class SafeDoxChain:
 
     def _send(self, fn):
         """Signs and sends a contract write transaction using the relayer wallet."""
-        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address)
+        # chainId is constant: cache it so build_transaction doesn't spend an RPC round-trip on it.
+        if not hasattr(self, "_chain_id"):
+            self._chain_id = self.w3.eth.chain_id
+        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address, "pending")
         tx = fn.build_transaction(
             {
                 "from": self.relayer_account.address,
                 "nonce": nonce,
                 "gas": 300_000,
                 "gasPrice": self.w3.eth.gas_price,
+                "chainId": self._chain_id,
             }
         )
         signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
-        receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=180)
+        receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=180, poll_latency=0.5)
         if receipt.status != 1:
             raise BlockchainError(f"Transaction reverted: {tx_hash.hex()}")
         return receipt
 
     # -- public API ---------------------------------------------------------
 
+    @staticmethod
+    def _tx_hex(receipt) -> str:
+        h = receipt.transactionHash.hex()
+        return h if h.startswith("0x") else "0x" + h
+
     def share_document(self, sender: str, receiver: str, cid: str, view_limit: int) -> int:
         """Records a new shared document on-chain. Returns the assigned doc_id."""
+        return self.share_document_tx(sender, receiver, cid, view_limit)[0]
+
+    def share_document_tx(self, sender: str, receiver: str, cid: str, view_limit: int) -> tuple[int, str]:
+        """Like share_document, but also returns the transaction hash (for the public audit trail)."""
         fn = self.contract.functions.shareDocument(
             Web3.to_checksum_address(sender),
             Web3.to_checksum_address(receiver),
@@ -94,10 +107,14 @@ class SafeDoxChain:
         event = self.contract.events.DocumentShared().process_receipt(receipt)
         if not event:
             raise BlockchainError("DocumentShared event not found in receipt")
-        return event[0]["args"]["docId"]
+        return event[0]["args"]["docId"], self._tx_hex(receipt)
 
     def access_document(self, doc_id: int, requester: str) -> str:
-        """
+        return self.access_document_tx(doc_id, requester)[0]
+
+    def access_document_tx(self, doc_id: int, requester: str) -> tuple[str, str]:
+        """Same as access_document, but also returns the transaction hash that spent the view.
+
         Authorizes one view and decrements the on-chain counter.
         Returns the CID to fetch from IPFS if access is granted; raises
         BlockchainError (revert) if revoked/exhausted/unauthorized.
@@ -108,7 +125,7 @@ class SafeDoxChain:
         info = self.get_document_info(doc_id)
         if not event:
             raise BlockchainError("DocumentAccessed event not found in receipt")
-        return info["cid"]
+        return info["cid"], self._tx_hex(receipt)
 
     def revoke_document(self, doc_id: int, requester: str) -> None:
         fn = self.contract.functions.revokeDocument(int(doc_id), Web3.to_checksum_address(requester))

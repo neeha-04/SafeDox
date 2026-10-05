@@ -77,6 +77,16 @@ export class Api {
     return this._handle(res);
   }
 
+  /** Audit trail for one document: share transaction + every recorded open. */
+  async getHistory(docId) {
+    return this._fetchJson(`${this.baseUrl}/api/history/${docId}`);
+  }
+
+  /** Public chain info (network name, block explorer, contract address). */
+  async getConfig() {
+    return this._fetchJson(`${this.baseUrl}/api/config`);
+  }
+
   async changePassword(username, oldPassword, newPassword, keyBackup) {
     const res = await fetch(`${this.baseUrl}/api/auth/change_password`, {
       method: 'POST',

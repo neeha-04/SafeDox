@@ -4,7 +4,7 @@
 // Strategy for the app shell: network-first (so updates show up immediately),
 // falling back to the saved copy when you're offline.
 
-const CACHE = 'safedox-shell-v8';
+const CACHE = 'safedox-shell-v9';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/api.js', '/crypto.js', '/storage.js', '/about.js', '/pwa.js', '/icons.js',
   '/fonts/fonts.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png',

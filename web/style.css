@@ -646,3 +646,10 @@ input[type='text']:focus, input[type='password']:focus { outline: none; border-c
 .key-status .badge { margin-right: 8px; }
 .doc-card.oldkey { border-color: var(--danger); }
 .doc-status.oldkey { color: var(--danger); }
+
+/* audit trail */
+.rec-h { font: 600 15px var(--serif); margin: 18px 0 8px; }
+.ext-link { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; word-break: break-all; }
+.ext-link:hover { text-decoration: underline; }
+.ext-link [data-icon] { width: 12px; height: 12px; }
+.modal { max-height: 90vh; overflow-y: auto; }

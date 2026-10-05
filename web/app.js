@@ -212,7 +212,7 @@ const FEATURES = {
   changePassword: true, // Settings > Change password
 };
 
-const EXPECTED_API_VERSION = 7;
+const EXPECTED_API_VERSION = 8;
 
 /** Warns on screen if the running Flask server is older than this web client. */
 async function checkBackendVersion() {
@@ -243,12 +243,43 @@ async function bootstrap() {
   if (existing && existing.username) {
     identity = existing;
     await enterApp();
+    localKeyIsCurrent().then((ok) => { if (!ok) showStaleKeyModal(); });
   } else {
     $('auth-gate').hidden = false;
   }
 }
 
+// Block-explorer details, so every on-chain fact can be checked publicly.
+let chainConfig = { network: 'Ethereum Sepolia Testnet', explorer: 'https://sepolia.etherscan.io', contract_address: null };
+
+function explorerLink(kind, value, label) {
+  if (!value) return '—';
+  return `<a class="ext-link" href="${chainConfig.explorer}/${kind}/${encodeURIComponent(value)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label || `${value.slice(0, 10)}…${value.slice(-6)}`)} ${ico('link')}</a>`;
+}
+
 const TABS = ['home', 'inbox', 'send', 'sent', 'learn', 'settings'];
+
+const _normKey = (k) => String(k || '').toLowerCase().replace(/^0x/, '');
+
+/** True unless the server's public key for this account differs from the key held in this browser.
+ *  (Network errors count as "fine" so a hiccup never blocks the app.) */
+async function localKeyIsCurrent() {
+  try {
+    const serverKey = await api.getPublicKey(identity.address);
+    return !serverKey || _normKey(serverKey) === _normKey(identity.publicKeyHex);
+  } catch (_) {
+    return true;
+  }
+}
+
+function showStaleKeyModal() {
+  openModal(`
+    <h2>This device has an out-of-date key</h2>
+    <p>Your account's encryption key was changed (for example by logging in on another device or browser), so this browser can no longer unlock new documents.</p>
+    <p><b>Fix:</b> log out here, then log in again with your password. SafeDox will restore your current key from your backup. Documents locked to a key you no longer hold can't be opened, so ask senders to resend them.</p>
+    <div class="modal-actions"><button class="btn primary" id="m-ok">OK</button></div>`);
+  $('m-ok').onclick = closeModal;
+}
 
 async function enterApp() {
   $('auth-gate').hidden = true;
@@ -262,6 +293,7 @@ async function enterApp() {
   $('set-username').textContent = `@${identity.username}`;
   $('set-address').textContent = identity.address;
 
+  api.getConfig().then((c) => { chainConfig = { ...chainConfig, ...c }; }).catch(() => { /* defaults are fine */ });
   const wanted = new URLSearchParams(location.search).get('tab');
   switchTab(TABS.includes(wanted) ? wanted : 'home');
   checkBackendVersion();
@@ -357,7 +389,8 @@ $('login-button').addEventListener('click', async () => {
     const name = account.username || username;
 
     const existing = await storage.loadIdentity();
-    if (existing && existing.address.toLowerCase() === account.address.toLowerCase()) {
+    if (existing && existing.address.toLowerCase() === account.address.toLowerCase()
+        && (!account.public_key || _normKey(account.public_key) === _normKey(existing.publicKeyHex))) {
       identity = { ...existing, username: name };
       await storage.saveIdentity(identity);
       if (FEATURE_KEY_BACKUP && !account.key_backup) {
@@ -652,7 +685,7 @@ function paintInbox() {
       ? 'Expired'
       : doc.views_remaining <= 0
       ? 'View limit reached'
-      : `${doc.views_remaining} of ${doc.view_limit} views left`;
+      : `${doc.views_remaining} view${doc.views_remaining === 1 ? '' : 's'} remaining`;
     const expiryNote = doc.expires_at && !expired && !doc.revoked ? `<span>expires ${timeUntil(doc.expires_at)}</span>` : '';
 
     const name = doc.filename || `Document #${doc.doc_id}`;
@@ -728,6 +761,12 @@ function openConfirmModal(doc) {
 }
 
 async function runAccessFlow(doc) {
+  openModal(status.info('Checking your key…'));
+  if (!(await localKeyIsCurrent())) {
+    // Stop BEFORE the on-chain view is spent: this browser could never decrypt it anyway.
+    showStaleKeyModal();
+    return;
+  }
   openModal(status.info('Verifying access on-chain, downloading &amp; decrypting…'));
 
   try {
@@ -747,9 +786,13 @@ async function runAccessFlow(doc) {
     });
   } catch (e) {
     const isTamper = e.message && e.message.includes('TAMPER DETECTED');
+    const isWrongKey = e.message && e.message.includes('Key unwrap failed');
+    const shown = isWrongKey
+      ? 'This document was encrypted for an older encryption key of yours, not the one saved in this browser, so it cannot be decrypted. Ask the sender to send it to you again (new documents always use your current key).'
+      : e.message;
     openModal(`
       <h2>${isTamper ? 'Tamper detected — access blocked' : 'Could not open document'}</h2>
-      <p>${escapeHtml(e.message)}</p>
+      <p>${escapeHtml(shown)}</p>
       <div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
     $('m-close').onclick = () => {
       closeModal();
@@ -919,10 +962,23 @@ function openRecordModal(doc) {
       ${row('Views', `${doc.view_limit - doc.views_remaining} used of ${doc.view_limit} (${doc.views_remaining} remaining)`)}
       ${row('Shared', new Date(Number(doc.timestamp) * 1000).toLocaleString())}
       ${row('Status', stateText)}
+      ${row('Network', escapeHtml(chainConfig.network))}
+      ${row('Contract', explorerLink('address', chainConfig.contract_address))}
+      ${row('Share transaction', '<span id="rec-share">…</span>')}
     </div>
+    <h3 class="rec-h">Access history</h3>
+    <div class="record" id="rec-history"><div class="rec-row"><span>Loading…</span><div></div></div></div>
     ${doc.erased ? `<div class="notice">${ico('check')}<div>The file was erased from IPFS, but this record remains intact — that's the audit trail.</div></div>` : ''}
     <div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
   $('m-close').onclick = closeModal;
+
+  api.getHistory(doc.doc_id).then((h) => {
+    if (!$('rec-share')) return; // modal closed meanwhile
+    $('rec-share').innerHTML = explorerLink('tx', h.share_tx) + (h.share_tx ? '' : ' <small>(shared before transaction hashes were recorded — see the contract on Etherscan)</small>');
+    $('rec-history').innerHTML = h.accesses.length
+      ? h.accesses.map((a, i) => `<div class="rec-row"><span>Open #${i + 1}</span><div>${new Date(a.time * 1000).toLocaleString()} · ${a.views_remaining} view${a.views_remaining === 1 ? '' : 's'} left${a.tx ? `<br>${explorerLink('tx', a.tx)}` : ''}</div></div>`).join('')
+      : '<div class="rec-row"><span>—</span><div>Not opened yet (opens before this update are visible on Etherscan under the contract’s events).</div></div>';
+  }).catch(() => { if ($('rec-share')) $('rec-share').textContent = 'unavailable'; });
 }
 
 // ---------------------------------------------------------------------
@@ -1525,7 +1581,15 @@ dropzone.addEventListener('drop', (e) => {
   if (e.dataTransfer.files.length) setSelectedFile(e.dataTransfer.files[0]);
 });
 
+const ALLOWED_DOC_EXTS = ['pdf', 'doc', 'docx', 'rtf', 'txt', 'odt', 'xls', 'xlsx', 'csv', 'ppt', 'pptx'];
+
 function setSelectedFile(file) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!ALLOWED_DOC_EXTS.includes(ext)) {
+    fileInput.value = '';
+    alert('SafeDox only supports documents (' + ALLOWED_DOC_EXTS.join(', ') + '). Images, video and audio are not allowed.');
+    return;
+  }
   selectedFile = file;
   dropzone.hidden = true;
   const chip = $('file-chip');
@@ -1661,6 +1725,7 @@ $('send-button').addEventListener('click', async () => {
     statusEl.innerHTML = status.ok(
       `Document shared! <b>${viewLimit} view${viewLimit === 1 ? '' : 's'} remaining</b> for <b>@${escapeHtml(user.username)}</b> ` +
       `(${allowDownload ? 'download allowed' : 'view only'}).<br>` +
+      (result.tx_hash ? `Recorded on ${escapeHtml(chainConfig.network)} — transaction ${explorerLink('tx', result.tx_hash)}<br>` : '') +
       `<span style="font-family:var(--mono);font-size:12px;color:var(--text-muted)">CID: ${escapeHtml(result.cid)}</span>`,
     );
     toast('Document sent securely');

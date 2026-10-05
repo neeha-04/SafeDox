@@ -71,7 +71,7 @@ from ipfs_service import IPFSError
 
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
-API_VERSION = 7
+API_VERSION = 8
 
 WEB_DIR = Path(__file__).parent.parent / "web"
 
@@ -121,6 +121,45 @@ def add_headers(resp: Response):
 
 def error_response(message: str, status: int = 400):
     return jsonify({"error": message}), status
+
+
+def explain_exception(e: Exception) -> tuple[str, int]:
+    """Turn a raw exception (usually from web3 / the RPC / IPFS) into a message a
+    human can act on. Returns (message, http_status)."""
+    text = f"{type(e).__name__}: {e}"
+    low = text.lower()
+    if "insufficient funds" in low:
+        return ("The relayer wallet is out of Sepolia ETH, so the on-chain transaction can't be sent. "
+                "Top it up from a Sepolia faucet (address = the key in RELAYER_PRIVATE_KEY). "
+                "No view was consumed.", 502)
+    if "429" in low or "too many requests" in low or "rate limit" in low or "compute units" in low:
+        return ("The Sepolia RPC provider (Alchemy) is rate-limiting requests. Wait a minute and retry.", 502)
+    if "nonce too low" in low or "underpriced" in low or "already known" in low:
+        return ("A previous transaction is still pending (nonce clash). Wait ~30 seconds and retry.", 502)
+    if isinstance(e, (TimeoutError,)) or "timeexhausted" in low or "timed out" in low:
+        return ("The blockchain took too long to respond. Retry in a moment; check your inbox "
+                "to see whether a view was used.", 504)
+    if "connection" in low or "max retries" in low or "name resolution" in low:
+        return ("Could not reach the Sepolia RPC / IPFS network. Check your internet connection and the "
+                "SEPOLIA_RPC_URL in backend/.env.", 502)
+    return (f"Unexpected server error: {text}", 500)
+
+
+@app.errorhandler(Exception)
+def handle_unexpected(e: Exception):
+    """Never return a bare HTML 500 for API calls: log the traceback in the terminal
+    AND send the real reason to the browser as JSON."""
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(e, HTTPException):
+        return e
+    import traceback
+
+    traceback.print_exc()
+    if request.path.startswith("/api/"):
+        msg, status = explain_exception(e)
+        return error_response(msg, status)
+    return "Internal server error", 500
 
 
 @app.route("/api/health", methods=["GET"])
@@ -309,6 +348,10 @@ def upload():
     except ValueError:
         return error_response("'view_limit' must be a positive integer")
 
+    ext = os.path.splitext(ciphertext_file.filename or "")[1].lstrip(".").lower()
+    if ext not in {"pdf", "doc", "docx", "rtf", "txt", "odt", "xls", "xlsx", "csv", "ppt", "pptx"}:
+        return error_response("Only document files (PDF, Word, text, Excel, PowerPoint) can be sent.", 415)
+
     ciphertext_bytes = ciphertext_file.read()
     _log_upload_evidence(ciphertext_bytes, ciphertext_file.filename)
 
@@ -319,7 +362,10 @@ def upload():
 
     try:
         chain = get_chain()
-        doc_id = chain.share_document(sender=sender, receiver=receiver, cid=cid, view_limit=view_limit)
+        if hasattr(chain, "share_document_tx"):
+            doc_id, share_tx = chain.share_document_tx(sender=sender, receiver=receiver, cid=cid, view_limit=view_limit)
+        else:  # older chain wrapper without tx hashes
+            doc_id, share_tx = chain.share_document(sender=sender, receiver=receiver, cid=cid, view_limit=view_limit), None
         _inbox_cache.pop(receiver.lower(), None)
     except BlockchainError as e:
         return error_response(f"Blockchain write failed: {e}", 502)
@@ -327,10 +373,11 @@ def upload():
     database.save_wrapped_key(
         doc_id, wrapped_key_b64, filename=ciphertext_file.filename or "", allow_download=allow_download,
         sender=sender, receiver=receiver, expires_at=expires_at,
-        wrap_pubkey=database.get_public_key(receiver),
+        wrap_pubkey=database.get_public_key(receiver), share_tx=share_tx,
     )
 
-    return jsonify({"doc_id": doc_id, "cid": cid, "view_limit": view_limit, "allow_download": allow_download, "expires_at": expires_at})
+    return jsonify({"doc_id": doc_id, "cid": cid, "view_limit": view_limit, "allow_download": allow_download,
+                    "expires_at": expires_at, "tx_hash": share_tx})
 
 
 # Short-lived in-memory cache. Every chain read is a network round-trip to the
@@ -498,7 +545,7 @@ def access():
             if info["revoked"]:
                 reason = "this document has been revoked by its sender"
             elif info["views_remaining"] <= 0:
-                reason = "its view limit has already been reached"
+                reason = "View limit reached — this document is permanently locked"
             else:
                 reason = "you are not the authorized receiver"
             return error_response(f"Access denied: {reason}", 403)
@@ -507,6 +554,12 @@ def access():
         cid = info["cid"]
     except BlockchainError as e:
         return error_response(f"Blockchain read failed: {e}", 502)
+    except Exception as e:  # web3 / RPC errors that aren't BlockchainError
+        import traceback
+
+        traceback.print_exc()
+        msg, status = explain_exception(e)
+        return error_response(f"Blockchain read failed (no view was consumed): {msg}", status)
 
     try:
         ciphertext_bytes = ipfs_service.fetch_ciphertext(cid)
@@ -538,11 +591,22 @@ def access():
     # Only now — once we're certain the file is retrievable, untampered,
     # and the wrapped key exists locally — do we actually spend the view.
     try:
-        chain.access_document(doc_id=int(doc_id), requester=requester)
+        if hasattr(chain, "access_document_tx"):
+            _, access_tx = chain.access_document_tx(doc_id=int(doc_id), requester=requester)
+        else:
+            chain.access_document(doc_id=int(doc_id), requester=requester)
+            access_tx = None
         _info_cache.pop(int(doc_id), None)
         updated_info = chain.get_document_info(int(doc_id))
+        database.add_access(int(doc_id), access_tx, updated_info["views_remaining"])
     except BlockchainError as e:
         return error_response(f"Access denied: {e}", 403)
+    except Exception as e:
+        import traceback
+
+        traceback.print_exc()
+        msg, status = explain_exception(e)
+        return error_response(f"Could not record the view on-chain: {msg}", status)
 
     return jsonify(
         {
@@ -555,6 +619,23 @@ def access():
             "views_remaining": updated_info["views_remaining"],
         }
     )
+
+
+@app.route("/api/history/<int:doc_id>", methods=["GET"])
+def history(doc_id):
+    """The audit trail for one document: the shareDocument transaction and every
+    recorded open (each one a transaction on Ethereum Sepolia)."""
+    return jsonify(database.get_history(doc_id))
+
+
+@app.route("/api/config", methods=["GET"])
+def config():
+    """Public chain info so the UI can link to the block explorer."""
+    return jsonify({
+        "network": "Ethereum Sepolia Testnet",
+        "explorer": "https://sepolia.etherscan.io",
+        "contract_address": os.environ.get("CONTRACT_ADDRESS") or None,
+    })
 
 
 @app.route("/api/erase", methods=["POST"])

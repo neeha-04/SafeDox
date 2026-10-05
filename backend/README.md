@@ -63,15 +63,26 @@ the mobile app, so you can debug backend issues in isolation.
 
 ## Endpoints
 
-See the module docstring at the top of `app.py` for the full list with
-request/response shapes.
+| Method & path | Purpose |
+|---|---|
+| `GET /api/health` | Status and `api_version` (the web client warns if it is older than it expects) |
+| `GET /api/config` | Network name, block-explorer URL, contract address |
+| `POST /api/auth/register` | Create account (username, password, address, public key, optional key backup) |
+| `POST /api/auth/login` | Verify password; returns address, public key, key backup (if any) |
+| `POST /api/auth/rekey` | New device without a backup: new public key, same address |
+| `POST /api/auth/backup` | Store the password-encrypted private-key backup |
+| `POST /api/auth/change_password` | Change password (re-encrypts the backup client-side) |
+| `GET /api/user/<username>` | Resolve a username to address + public key |
+| `POST /api/upload` | Receive ciphertext + wrapped key, pin to IPFS, record on-chain (accepts `receiver_username`, `allow_download`, `expires_in`) |
+| `GET /api/inbox/<address>` | Documents shared with this address (with filename, sender username, status flags) |
+| `GET /api/sent/<address>` | Documents this address has sent |
+| `POST /api/access` | Verify, tamper-check, spend one view, return ciphertext + wrapped key |
+| `POST /api/revoke` | Sender revokes access (on-chain) |
+| `POST /api/erase` | Sender erases the file from IPFS (right to erasure); on-chain record stays |
+| `GET /api/history/<doc_id>` | Audit trail: share transaction and recorded opens |
 
-**New: username/password accounts** (`/api/auth/register`, `/api/auth/login`)
-sit on top of the existing address/public-key system — they don't replace
-it. See the docstring at the top of `database.py` for exactly what login
-does and doesn't guarantee (short version: it verifies who you are and
-looks up your on-chain address, but it never stores or returns your
-private key — that still only ever lives on whichever device generated it).
+Optional: `SAFEDOX_LOG_UPLOADS=1` prints size/entropy/first bytes of each upload (never content) to show the
+server only receives ciphertext.
 
 ## Architecture note: why the backend holds a relayer wallet
 

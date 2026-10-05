@@ -74,6 +74,15 @@ def init_db() -> None:
             filename      TEXT,
             created_at    TEXT DEFAULT CURRENT_TIMESTAMP
         );
+
+        -- One row per successful open, with the on-chain transaction that spent the view.
+        CREATE TABLE IF NOT EXISTS access_log (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id           INTEGER NOT NULL,
+            tx_hash          TEXT,
+            views_remaining  INTEGER,
+            accessed_at      INTEGER NOT NULL
+        );
         """
     )
     # Lightweight migration for anyone upgrading an existing safedox.db that
@@ -90,6 +99,8 @@ def init_db() -> None:
     if "key_backup" not in existing_columns:
         # Password-encrypted copy of the user's private key. The server can't read it.
         conn.execute("ALTER TABLE users ADD COLUMN key_backup TEXT")
+    if "share_tx" not in wk_columns:
+        conn.execute("ALTER TABLE wrapped_keys ADD COLUMN share_tx TEXT")  # tx hash of shareDocument
     if "wrap_pubkey" not in wk_columns:
         # The receiver public key the AES key was wrapped with. Lets the app tell, BEFORE a view is
         # used, that a document is locked to a key the receiver no longer has.
@@ -277,12 +288,12 @@ def verify_login(username: str, password: str) -> dict:
 
 def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allow_download: bool = False,
                      sender: str = "", receiver: str = "", expires_at: int | None = None,
-                     wrap_pubkey: str | None = None) -> None:
+                     wrap_pubkey: str | None = None, share_tx: str | None = None) -> None:
     conn = get_connection()
     conn.execute(
-        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at, wrap_pubkey) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at, wrap_pubkey),
+        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at, wrap_pubkey, share_tx) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at, wrap_pubkey, share_tx),
     )
     conn.commit()
     conn.close()
@@ -329,6 +340,31 @@ def mark_erased(doc_id: int) -> None:
     conn.execute("UPDATE wrapped_keys SET erased = 1, wrapped_key = '' WHERE doc_id = ?", (doc_id,))
     conn.commit()
     conn.close()
+
+
+def add_access(doc_id: int, tx_hash: str | None, views_remaining: int) -> None:
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO access_log (doc_id, tx_hash, views_remaining, accessed_at) VALUES (?, ?, ?, ?)",
+        (doc_id, tx_hash, views_remaining, int(__import__("time").time())),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_history(doc_id: int) -> dict:
+    """Share transaction + every recorded open for a document (the audit trail)."""
+    conn = get_connection()
+    share = conn.execute("SELECT share_tx FROM wrapped_keys WHERE doc_id = ?", (doc_id,)).fetchone()
+    rows = conn.execute(
+        "SELECT tx_hash, views_remaining, accessed_at FROM access_log WHERE doc_id = ? ORDER BY id", (doc_id,)
+    ).fetchall()
+    conn.close()
+    return {
+        "doc_id": doc_id,
+        "share_tx": share["share_tx"] if share else None,
+        "accesses": [{"tx": r["tx_hash"], "views_remaining": r["views_remaining"], "time": r["accessed_at"]} for r in rows],
+    }
 
 
 def docs_missing_sender() -> list[int]:
