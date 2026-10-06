@@ -113,6 +113,7 @@
     <nav class="nav" aria-label="Main">
       <button class="nav-item active" data-tab="home"><span data-icon="home"></span><span class="nav-label">Home</span></button>
       <button class="nav-item" data-tab="inbox"><span data-icon="inbox"></span><span class="nav-label">Inbox</span><span class="nav-badge" id="inbox-badge" hidden></span></button>
+      <button class="nav-item" data-tab="downloads"><span data-icon="download"></span><span class="nav-label">Downloads</span></button>
       <button class="nav-item" data-tab="send"><span data-icon="send"></span><span class="nav-label">Send</span></button>
       <button class="nav-item" data-tab="sent"><span data-icon="upload"></span><span class="nav-label">Sent</span></button>
       <button class="nav-item" data-tab="learn"><span data-icon="book"></span><span class="nav-label">Learn</span></button>
@@ -167,6 +168,12 @@
     </section>
 
     <!-- SEND -->
+    <section class="panel" id="panel-downloads">
+      <div class="page-head"><div><h1>Downloads</h1>
+        <p class="sub">Saved inside SafeDox, encrypted on this device. Open them offline — they are never saved to your computer's files, and they don't use more views.</p></div></div>
+      <div id="downloads-content"></div>
+    </section>
+
     <section class="panel" id="panel-send">
       <div class="page-head">
         <div>
@@ -183,9 +190,9 @@
             <span class="dz-icon" data-icon="upload"></span>
             <div class="dz-text"><strong>Click to choose a file</strong><span>or drag and drop it here</span></div>
           </div>
-          <input type="file" id="file-input" hidden accept=".pdf,.doc,.docx,.rtf,.txt,.odt,.xls,.xlsx,.csv,.ppt,.pptx" />
+          <input type="file" id="file-input" hidden accept=".pdf,.doc,.docx" />
           <div class="file-chip" id="file-chip" hidden></div>
-          <p class="hint">Documents only: PDF, Word, text, Excel and PowerPoint. PDF, Word and text open in-page; other types need downloads allowed. Images, video and audio are not supported.</p>
+          <p class="hint">PDF and Word (.doc, .docx) only. Images, video, audio and other file types are not supported.</p>
         </div>
       </div>
 
@@ -202,10 +209,10 @@
         <div class="step-num">3</div>
         <div class="step-body">
           <h3>Set the rules</h3>
-          <div class="rule">
+          <div class="rule" id="views-rule">
             <div>
               <strong>Maximum views</strong>
-              <span>Locks forever after this many opens. Enforced by the smart contract.</span>
+              <span>Up to 5. Locks forever after this many opens.</span>
             </div>
             <div class="stepper">
               <button type="button" id="view-limit-minus" aria-label="Fewer views">–</button>
@@ -217,11 +224,9 @@
             <strong style="display:block;font-size:14.5px;margin-bottom:3px">Expires</strong>
             <span style="font-size:13px;color:var(--text-muted)">After this time the document can no longer be opened, even if views remain.</span>
             <div class="chips" id="expiry-chips">
-              <button type="button" class="chip active" data-secs="0">Never</button>
-              <button type="button" class="chip" data-secs="3600">1 hour</button>
               <button type="button" class="chip" data-secs="86400">24 hours</button>
-              <button type="button" class="chip" data-secs="604800">7 days</button>
-              <button type="button" class="chip" data-secs="2592000">30 days</button>
+              <button type="button" class="chip" data-secs="259200">3 days</button>
+              <button type="button" class="chip active" data-secs="604800">7 days</button>
             </div>
           </div>
           <div class="rule">
@@ -231,6 +236,7 @@
             </div>
             <label class="switch"><input type="checkbox" id="allow-download" /><span class="slider"></span></label>
           </div>
+          <div class="notice" id="download-rule-note" hidden><div>With download on, the receiver uses <b>1 view</b> to save the document inside SafeDox, then reads it offline for up to <b>7 days</b>. Views and expiry are set automatically.</div></div>
         </div>
       </div>
 

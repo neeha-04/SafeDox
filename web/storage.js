@@ -13,7 +13,7 @@
 // SafeDox ever needs to defend against a shared/public computer.
 
 const DB_NAME = 'safedox';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'identity';
 const RECORD_KEY = 'current';
 
@@ -21,7 +21,9 @@ function openDb() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE_NAME);
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      if (!db.objectStoreNames.contains('downloads')) db.createObjectStore('downloads', { keyPath: 'key' });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -56,4 +58,21 @@ export async function clearIdentity() {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+// ---- offline copies ("Downloads" tab): encrypted file + wrapped key, kept only in this browser ----
+async function dlTx(mode, fn) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('downloads', mode);
+    const r = fn(tx.objectStore('downloads'));
+    tx.oncomplete = () => resolve(r && r.result);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+export const saveDownload = (rec) => dlTx('readwrite', (s) => s.put(rec));
+export const deleteDownload = (key) => dlTx('readwrite', (s) => s.delete(key));
+export const getDownload = (key) => dlTx('readonly', (s) => s.get(key));
+export async function listDownloads(owner) {
+  return ((await dlTx('readonly', (s) => s.getAll())) || []).filter((r) => r.owner === owner);
 }

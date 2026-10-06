@@ -77,6 +77,16 @@ export class Api {
     return this._handle(res);
   }
 
+  /** Starts downloading + verifying a document in the background. Spends no view. */
+  async prepareDocument(docId, requester) {
+    const res = await fetch(`${this.baseUrl}/api/prepare`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doc_id: docId, requester }),
+    });
+    return this._handle(res);
+  }
+
   /** Audit trail for one document: share transaction + every recorded open. */
   async getHistory(docId) {
     return this._fetchJson(`${this.baseUrl}/api/history/${docId}`);

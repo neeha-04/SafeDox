@@ -314,7 +314,15 @@ def upload():
         expires_in = int(request.form.get("expires_in") or 0)
     except ValueError:
         return error_response("'expires_in' must be a number of seconds")
-    expires_at = int(time.time()) + min(expires_in, 365 * 86400) if expires_in > 0 else None
+    # Sharing rules: with download on, the receiver spends exactly 1 view to save an offline
+    # copy that lives up to 7 days. Otherwise views are 1-5 and expiry is 24h-7d (never is not allowed).
+    if allow_download:
+        expires_in = 7 * 86400
+        if request.form.get("view_limit") is not None:
+            view_limit = "1"
+    else:
+        expires_in = 7 * 86400 if expires_in <= 0 else min(max(expires_in, 86400), 7 * 86400)
+    expires_at = int(time.time()) + expires_in
 
     # Usernames are accepted in place of addresses.
     if not receiver and request.form.get("receiver_username"):
@@ -343,14 +351,14 @@ def upload():
 
     try:
         view_limit = int(view_limit)
-        if view_limit <= 0:
+        if view_limit <= 0 or view_limit > 5:
             raise ValueError
     except ValueError:
-        return error_response("'view_limit' must be a positive integer")
+        return error_response("'view_limit' must be a whole number from 1 to 5")
 
     ext = os.path.splitext(ciphertext_file.filename or "")[1].lstrip(".").lower()
-    if ext not in {"pdf", "doc", "docx", "rtf", "txt", "odt", "xls", "xlsx", "csv", "ppt", "pptx"}:
-        return error_response("Only document files (PDF, Word, text, Excel, PowerPoint) can be sent.", 415)
+    if ext not in {"pdf", "doc", "docx"}:
+        return error_response("Only PDF and Word (.doc, .docx) documents can be sent.", 415)
 
     ciphertext_bytes = ciphertext_file.read()
     _log_upload_evidence(ciphertext_bytes, ciphertext_file.filename)
@@ -529,7 +537,7 @@ def access():
     if early and early.get("erased"):
         return error_response("This file was erased from IPFS by the sender (right to erasure). The on-chain record remains.", 410)
     if early and early.get("expires_at") and time.time() > early["expires_at"]:
-        return error_response("Access denied: this document has expired", 403)
+        return error_response("Access denied: the access window for this document has ended (5 days after sharing, or the sender's expiry).", 403)
 
     try:
         chain = get_chain()

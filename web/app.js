@@ -510,6 +510,7 @@ function switchTab(name) {
   window.scrollTo({ top: 0 });
   if (name === 'home') loadHome();
   if (name === 'inbox') loadInbox();
+  if (name === 'downloads') loadDownloads();
   if (name === 'sent') loadSent();
   if (name === 'learn' && !learnRendered) {
     learnRendered = true;
@@ -571,6 +572,7 @@ function showUpdating(container) {
 }
 
 const state = { inbox: [], sent: [] };
+const downloadedIds = new Set(); // doc_ids saved as offline copies in this browser
 let inboxDocs = [];
 let inboxFilter = 'all';
 let inboxQuery = '';
@@ -604,6 +606,7 @@ function updateBadge() {
 }
 
 async function loadInbox() {
+  await refreshDownloadedIds();
   const container = $('inbox-content');
   const key = `safedox-inbox-${identity.address}`;
   const cached = readCache(key);
@@ -675,7 +678,9 @@ function paintInbox() {
   for (const doc of docs) {
     const expired = doc.expires_at && Date.now() / 1000 > doc.expires_at;
     const state = docState(doc);
-    const label = doc.erased
+    const label = downloadedIds.has(doc.doc_id)
+      ? 'Saved in Downloads'
+      : doc.erased
       ? 'File erased by sender'
       : doc.revoked
       ? 'Revoked by sender'
@@ -686,7 +691,7 @@ function paintInbox() {
       : doc.views_remaining <= 0
       ? 'View limit reached'
       : `${doc.views_remaining} view${doc.views_remaining === 1 ? '' : 's'} remaining`;
-    const expiryNote = doc.expires_at && !expired && !doc.revoked ? `<span>expires ${timeUntil(doc.expires_at)}</span>` : '';
+    const expiryNote = !expired && !doc.revoked && !doc.erased ? deadlineNote(doc.expires_at) : '';
 
     const name = doc.filename || `Document #${doc.doc_id}`;
     const from = doc.sender_username ? `@${escapeHtml(doc.sender_username)}` : escapeHtml(shorten(doc.sender));
@@ -711,7 +716,7 @@ function paintInbox() {
         <div class="doc-meta"><span class="from">from <b>${from}</b></span><span>${timeAgo(doc.timestamp)}</span>${accessBadge}${expiryNote}</div>
       </div>
       <div class="doc-side">${pips}<span class="doc-status ${state}">${label}</span></div>`;
-    if (state === 'active') card.addEventListener('click', () => openConfirmModal(doc));
+    if (state === 'active') card.addEventListener('click', () => (downloadedIds.has(doc.doc_id) ? switchTab('downloads') : openConfirmModal(doc)));
     if (state === 'oldkey') card.addEventListener('click', () => openOldKeyModal(doc));
     list.appendChild(card);
   }
@@ -746,6 +751,8 @@ function openConfirmModal(doc) {
     notice = `<div class="notice">${ico('info')}<div>This file type can't be previewed, so you'll get a download button instead.</div></div>`;
   } else if (!doc.allow_download) {
     notice = `<div class="notice">${ico('eye')}<div>View only: you'll read it inside SafeDox. Downloading is turned off by the sender.</div></div>`;
+  } else {
+    notice = `<div class="notice">${ico('download')}<div><b>Download to app</b> uses 1 view, then you can open it offline from the <b>Downloads</b> tab as often as you like until it expires — no more views are used. <b>View once</b> just reads it now.</div></div>`;
   }
 
   openModal(`
@@ -754,13 +761,15 @@ function openConfirmModal(doc) {
     ${notice}
     <div class="modal-actions">
       <button class="btn secondary" id="m-cancel">Cancel</button>
-      <button class="btn primary" id="m-confirm" ${blocked ? 'disabled' : ''}>Use 1 view &amp; open</button>
+      ${doc.allow_download ? `<button class="btn secondary" id="m-view" ${blocked ? 'disabled' : ''}>View once</button>` : ''}
+      <button class="btn primary" id="m-confirm" ${blocked ? 'disabled' : ''}>${doc.allow_download ? 'Download to app' : 'Use 1 view &amp; open'}</button>
     </div>`);
   $('m-cancel').onclick = closeModal;
-  $('m-confirm').onclick = () => runAccessFlow(doc);
+  $('m-confirm').onclick = () => runAccessFlow(doc, !!doc.allow_download);
+  if ($('m-view')) $('m-view').onclick = () => runAccessFlow(doc, false);
 }
 
-async function runAccessFlow(doc) {
+async function runAccessFlow(doc, save = false) {
   openModal(status.info('Checking your key…'));
   if (!(await localKeyIsCurrent())) {
     // Stop BEFORE the on-chain view is spent: this browser could never decrypt it anyway.
@@ -775,6 +784,19 @@ async function runAccessFlow(doc) {
     const wrappedKey = sdcrypto.base64ToBytes(result.wrapped_key_b64);
     const aesKey = await sdcrypto.unwrapAesKey(wrappedKey, identity.privateKeyJwk);
     const plaintext = await sdcrypto.decryptDocument(ciphertext, aesKey);
+    const fromName = doc.sender_username ? `@${doc.sender_username}` : shorten(doc.sender);
+    if (save) {
+      await storage.saveDownload({
+        key: `${identity.address}:${doc.doc_id}`, owner: identity.address, doc_id: doc.doc_id,
+        filename: result.filename || doc.filename || `document-${doc.doc_id}`, from: fromName,
+        ciphertext, wrapped_key: wrappedKey,
+        deadline: doc.expires_at || Math.floor(Date.now() / 1000) + 5 * 86400, saved_at: Date.now(),
+      });
+      downloadedIds.add(doc.doc_id);
+    }
+    const left = result.views_remaining;
+    toast(save ? 'Saved to Downloads — available offline. No more views will be used.'
+      : left > 0 ? `1 view used — ${left} view${left === 1 ? '' : 's'} left` : 'Last view used — this document is now closed.');
 
     closeModal();
     await showViewer({
@@ -782,7 +804,8 @@ async function runAccessFlow(doc) {
       filename: result.filename || doc.filename || `document-${doc.doc_id}`,
       allowDownload: !!result.allow_download,
       viewsRemaining: result.views_remaining,
-      from: doc.sender_username ? `@${doc.sender_username}` : shorten(doc.sender),
+      from: fromName,
+      subText: save ? 'Saved to Downloads · no more views will be used' : '',
     });
   } catch (e) {
     const isTamper = e.message && e.message.includes('TAMPER DETECTED');
@@ -1345,7 +1368,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '0') setZoom(1);
 });
 
-async function showViewer({ bytes, filename, allowDownload, viewsRemaining, from }) {
+async function showViewer({ bytes, filename, allowDownload, viewsRemaining, from, subText = '' }) {
   const session = ++viewerSession;
   viewerCleanup.forEach((fn) => fn());
   viewerCleanup = [];
@@ -1363,7 +1386,7 @@ async function showViewer({ bytes, filename, allowDownload, viewsRemaining, from
 
   $('viewer-icon').outerHTML = fileIconHtml(filename).replace('class="fi-file', 'id="viewer-icon" class="fi-file');
   $('viewer-name').textContent = filename;
-  $('viewer-sub').textContent = `from ${from} · ${viewsRemaining} view${viewsRemaining === 1 ? '' : 's'} left`;
+  $('viewer-sub').textContent = subText ? `from ${from} · ${subText}` : `from ${from} · ${viewsRemaining} view${viewsRemaining === 1 ? '' : 's'} left`;
   const badge = $('viewer-badge');
   badge.className = `badge ${allowDownload ? 'dl' : 'viewonly'}`;
   badge.innerHTML = allowDownload ? `${ico('download')}Download allowed` : `${ico('eye')}View only`;
@@ -1372,20 +1395,14 @@ async function showViewer({ bytes, filename, allowDownload, viewsRemaining, from
   const dl = $('viewer-download');
   dl.hidden = true;
   dl.removeAttribute('href');
-  if (allowDownload) {
-    const url = URL.createObjectURL(new Blob([bytes]));
-    dl.href = url;
-    dl.download = filename;
-    dl.hidden = false;
-    viewerCleanup.push(() => URL.revokeObjectURL(url));
-  }
+  // Saving to the device's file system is intentionally not offered: documents live only inside SafeDox (Downloads tab).
 
   buildWatermark(identity.username);
   hydrateIcons(viewer);
   viewer.hidden = false;
   document.body.style.overflow = 'hidden';
 
-  if (!allowDownload) {
+  if (true) {
     document.addEventListener('contextmenu', blockEvent, true);
     document.addEventListener('copy', blockEvent, true);
     document.addEventListener('dragstart', blockEvent, true);
@@ -1564,7 +1581,8 @@ async function renderDocx(bytes, frag, allowDownload) {
 
 let selectedFile = null;
 let viewLimit = 3;
-let expiresIn = 0;
+let expiresIn = 7 * 86400;
+const DOWNLOAD_COPY_SECS = 7 * 86400; // offline copy lifetime when download is allowed
 let receiver = null; // resolved { username, address, public_key }
 
 const dropzone = $('dropzone');
@@ -1581,7 +1599,7 @@ dropzone.addEventListener('drop', (e) => {
   if (e.dataTransfer.files.length) setSelectedFile(e.dataTransfer.files[0]);
 });
 
-const ALLOWED_DOC_EXTS = ['pdf', 'doc', 'docx', 'rtf', 'txt', 'odt', 'xls', 'xlsx', 'csv', 'ppt', 'pptx'];
+const ALLOWED_DOC_EXTS = ['pdf', 'doc', 'docx'];
 
 function setSelectedFile(file) {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
@@ -1618,7 +1636,7 @@ $('view-limit-minus').addEventListener('click', () => {
   updateSummary();
 });
 $('view-limit-plus').addEventListener('click', () => {
-  viewLimit = Math.min(20, viewLimit + 1);
+  viewLimit = Math.min(5, viewLimit + 1);
   $('view-limit-count').textContent = viewLimit;
   updateSummary();
 });
@@ -1627,25 +1645,33 @@ function updateSummary() {
   const box = $('send-summary');
   const typed = $('receiver-input').value.trim().replace(/^@/, '');
   if (!selectedFile || !typed) { box.hidden = true; return; }
-  const expiry = document.querySelector('#expiry-chips .chip.active')?.textContent || 'Never';
+  const expiry = document.querySelector('#expiry-chips .chip.active')?.textContent || '7 days';
+  const dlOn = $('allow-download').checked;
   box.hidden = false;
   box.innerHTML = `${ico('file')}<span>Sending <b>${escapeHtml(selectedFile.name)}</b> to <b>@${escapeHtml(typed)}</b></span>
-    <span class="sep">·</span><span>${viewLimit} view${viewLimit === 1 ? '' : 's'}</span>
+    <span class="sep">·</span><span>${dlOn ? '1 view to download' : `${viewLimit} view${viewLimit === 1 ? '' : 's'}`}</span>
     <span class="sep">·</span><span>${$('allow-download').checked ? 'download allowed' : 'view only'}</span>
-    ${FEATURES.expiry ? `<span class="sep">·</span><span>${expiry === 'Never' ? 'never expires' : `expires in ${expiry.toLowerCase()}`}</span>` : ''}`;
+    ${FEATURES.expiry ? `<span class="sep">·</span><span>${dlOn ? 'offline copy valid 7 days' : `expires in ${expiry.toLowerCase()}`}</span>` : ''}`;
 }
 
 function updateDownloadHint() {
   const on = $('allow-download').checked;
   let msg = on
-    ? 'On — the receiver will be able to save a copy to their device.'
-    : 'Off — the receiver can only read it inside SafeDox.';
+    ? 'On — the receiver can keep an offline copy inside SafeDox (never saved to their device\'s files) and open it without using more views.'
+    : 'Off — every open uses one view; no offline copy.';
   if (!on && selectedFile && !viewKind(selectedFile.name)) {
     msg = 'This file type can’t be previewed, so turn this on or the receiver won’t be able to open it.';
   }
   $('download-hint').textContent = msg;
 }
-$('allow-download').addEventListener('change', () => { updateDownloadHint(); updateSummary(); });
+function applyDownloadRules() {
+  const on = $('allow-download').checked;
+  $('views-rule').hidden = on;               // download => exactly 1 view, set automatically
+  $('expiry-rule').hidden = on || !FEATURES.expiry;
+  $('download-rule-note').hidden = !on;
+}
+$('allow-download').addEventListener('change', () => { applyDownloadRules(); updateDownloadHint(); updateSummary(); });
+applyDownloadRules();
 $('receiver-input').addEventListener('input', () => {
   const el = $('receiver-input');
   if (el.value.startsWith('@')) el.value = el.value.replace(/^@+/, ''); // the @ is already shown as a prefix
@@ -1716,17 +1742,17 @@ $('send-button').addEventListener('click', async () => {
       wrappedKey,
       sender: identity.address,
       receiver: user.address,
-      viewLimit,
+      viewLimit: allowDownload ? 1 : viewLimit,
       filename: selectedFile.name,
       allowDownload,
-      expiresIn,
+      expiresIn: allowDownload ? DOWNLOAD_COPY_SECS : expiresIn,
     });
 
     statusEl.innerHTML = status.ok(
-      `Document shared! <b>${viewLimit} view${viewLimit === 1 ? '' : 's'} remaining</b> for <b>@${escapeHtml(user.username)}</b> ` +
-      `(${allowDownload ? 'download allowed' : 'view only'}).<br>` +
-      (result.tx_hash ? `Recorded on ${escapeHtml(chainConfig.network)} — transaction ${explorerLink('tx', result.tx_hash)}<br>` : '') +
-      `<span style="font-family:var(--mono);font-size:12px;color:var(--text-muted)">CID: ${escapeHtml(result.cid)}</span>`,
+      `Document shared with <b>@${escapeHtml(user.username)}</b>. ` +
+      (allowDownload
+        ? 'They use 1 view to save it inside SafeDox, then can read it offline for up to 7 days.'
+        : `<b>${viewLimit} view${viewLimit === 1 ? '' : 's'}</b>, expires in ${escapeHtml(document.querySelector('#expiry-chips .chip.active')?.textContent.toLowerCase() || '7 days')}.`),
     );
     toast('Document sent securely');
     clearSelectedFile();
@@ -1741,3 +1767,84 @@ $('send-button').addEventListener('click', async () => {
 });
 
 bootstrap();
+
+
+// ---------------------------------------------------------------------
+// Deadlines, offline Downloads tab
+// ---------------------------------------------------------------------
+function fmtClock(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(Math.floor(sec / 3600))}:${p(Math.floor((sec % 3600) / 60))}:${p(sec % 60)}`;
+}
+/** <24h: live countdown; otherwise whole days left. */
+function deadlineNote(dl) {
+  if (!dl) return '';
+  const left = dl - Date.now() / 1000;
+  if (left <= 0) return '';
+  if (left < 86400) return `<span class="cd warn" data-deadline="${dl}">⏱ ${fmtClock(left)} left</span>`;
+  const days = Math.ceil(left / 86400);
+  return `<span class="cd">${days} day${days === 1 ? '' : 's'} left</span>`;
+}
+setInterval(() => {
+  document.querySelectorAll('.cd[data-deadline]').forEach((el) => {
+    const left = Number(el.dataset.deadline) - Date.now() / 1000;
+    el.textContent = left > 0 ? `⏱ ${fmtClock(left)} left` : 'Expired';
+  });
+}, 1000);
+
+async function refreshDownloadedIds() {
+  try {
+    downloadedIds.clear();
+    const now = Date.now() / 1000;
+    for (const r of await storage.listDownloads(identity.address)) {
+      if (r.deadline && now > r.deadline) await storage.deleteDownload(r.key); // access window over: remove offline copy
+      else downloadedIds.add(r.doc_id);
+    }
+  } catch (e) { console.warn('downloads index', e); }
+}
+
+async function openDownload(r) {
+  if (r.deadline && Date.now() / 1000 > r.deadline) {
+    await storage.deleteDownload(r.key);
+    toast('This copy has expired and was removed.');
+    return loadDownloads();
+  }
+  try {
+    const aes = await sdcrypto.unwrapAesKey(r.wrapped_key, identity.privateKeyJwk);
+    const plain = await sdcrypto.decryptDocument(r.ciphertext, aes);
+    await showViewer({ bytes: plain, filename: r.filename, allowDownload: false, viewsRemaining: 0, from: r.from, subText: 'Offline copy · no views used' });
+  } catch (e) { toast('Could not open this copy: ' + e.message); }
+}
+
+async function loadDownloads() {
+  const box = $('downloads-content');
+  await refreshDownloadedIds();
+  const recs = (await storage.listDownloads(identity.address)).sort((a, b) => b.saved_at - a.saved_at);
+  if (!recs.length) {
+    box.innerHTML = `<div class="empty-state"><div class="big">${ico('download')}</div><strong>No downloads yet</strong>Open a shared document with “Download to app” and it will appear here, ready to read offline.</div>`;
+    return;
+  }
+  const list = document.createElement('div');
+  list.className = 'doc-list';
+  for (const r of recs) {
+    const card = document.createElement('div');
+    card.className = 'doc-card clickable';
+    card.innerHTML = `${fileIconHtml(r.filename)}
+      <div class="doc-info"><p class="doc-title">${escapeHtml(r.filename)}</p>
+        <div class="doc-meta"><span class="from">from <b>${escapeHtml(r.from)}</b></span>${deadlineNote(r.deadline)}<span class="badge viewonly">${ico('eye')}Offline · no views used</span></div></div>
+      <div class="doc-side"><button class="btn secondary dl-open">Open</button> <button class="btn secondary dl-del">Delete</button></div>`;
+    card.addEventListener('click', () => openDownload(r));
+    card.querySelector('.dl-del').addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (!confirm('Delete this offline copy? You will not be able to open it again, and the view it used is not returned.')) return;
+      await storage.deleteDownload(r.key);
+      toast('Offline copy deleted');
+      loadDownloads();
+    });
+    list.appendChild(card);
+  }
+  box.innerHTML = '';
+  box.appendChild(list);
+  hydrateIcons(box);
+}

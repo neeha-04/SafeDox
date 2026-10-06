@@ -12,6 +12,7 @@ Required environment variables (see .env.example):
     RELAYER_PRIVATE_KEY     — private key of the backend's funded wallet
 """
 
+import functools
 import json
 import os
 import time
@@ -30,6 +31,34 @@ ABI_PATH = Path(__file__).parent.parent / "contracts" / "SafeDox_ABI.json"
 
 class BlockchainError(Exception):
     pass
+
+
+try:
+    from web3.exceptions import TimeExhausted
+except Exception:  # pragma: no cover
+    TimeExhausted = ()
+
+
+def _chain_errors(fn):
+    """Turn ANY failure talking to the blockchain (RPC down, out of gas money, timeout,
+    revert...) into a BlockchainError with a readable message. Without this, those
+    errors escaped as raw exceptions and the user just saw "Server error (500)"."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except BlockchainError:
+            raise
+        except TimeExhausted as e:
+            raise BlockchainError("The transaction was sent but not confirmed in time. It may still complete — wait a minute and refresh.") from e
+        except Exception as e:  # noqa: BLE001
+            text = str(e)
+            if "insufficient funds" in text.lower():
+                raise BlockchainError("The SafeDox relayer wallet has run out of Sepolia ETH. Top it up from a Sepolia faucet and try again.") from e
+            raise BlockchainError(f"Blockchain error ({type(e).__name__}): {text[:300]}") from e
+
+    return wrapper
 
 
 class SafeDoxChain:
@@ -64,22 +93,18 @@ class SafeDoxChain:
 
     def _send(self, fn):
         """Signs and sends a contract write transaction using the relayer wallet."""
-        # chainId is constant: cache it so build_transaction doesn't spend an RPC round-trip on it.
-        if not hasattr(self, "_chain_id"):
-            self._chain_id = self.w3.eth.chain_id
-        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address, "pending")
+        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address)
         tx = fn.build_transaction(
             {
                 "from": self.relayer_account.address,
                 "nonce": nonce,
                 "gas": 300_000,
-                "gasPrice": self.w3.eth.gas_price,
-                "chainId": self._chain_id,
+                "gasPrice": self.w3.eth.gas_price * 5 // 4,  # +25% so the transaction is picked up in the next block
             }
         )
         signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
-        receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=180, poll_latency=0.5)
+        receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120, poll_latency=0.5)
         if receipt.status != 1:
             raise BlockchainError(f"Transaction reverted: {tx_hash.hex()}")
         return receipt
@@ -95,6 +120,7 @@ class SafeDoxChain:
         """Records a new shared document on-chain. Returns the assigned doc_id."""
         return self.share_document_tx(sender, receiver, cid, view_limit)[0]
 
+    @_chain_errors
     def share_document_tx(self, sender: str, receiver: str, cid: str, view_limit: int) -> tuple[int, str]:
         """Like share_document, but also returns the transaction hash (for the public audit trail)."""
         fn = self.contract.functions.shareDocument(
@@ -110,9 +136,11 @@ class SafeDoxChain:
         return event[0]["args"]["docId"], self._tx_hex(receipt)
 
     def access_document(self, doc_id: int, requester: str) -> str:
-        return self.access_document_tx(doc_id, requester)[0]
+        self.access_document_tx(doc_id, requester)
+        return self.get_document_info(doc_id)["cid"]
 
-    def access_document_tx(self, doc_id: int, requester: str) -> tuple[str, str]:
+    @_chain_errors
+    def access_document_tx(self, doc_id: int, requester: str) -> tuple[str, int]:
         """Same as access_document, but also returns the transaction hash that spent the view.
 
         Authorizes one view and decrements the on-chain counter.
@@ -122,19 +150,21 @@ class SafeDoxChain:
         fn = self.contract.functions.accessDocument(int(doc_id), Web3.to_checksum_address(requester))
         receipt = self._send(fn)
         event = self.contract.events.DocumentAccessed().process_receipt(receipt)
-        info = self.get_document_info(doc_id)
         if not event:
             raise BlockchainError("DocumentAccessed event not found in receipt")
-        return info["cid"], self._tx_hex(receipt)
+        return self._tx_hex(receipt), int(event[0]["args"]["viewsRemaining"])
 
+    @_chain_errors
     def revoke_document(self, doc_id: int, requester: str) -> None:
         fn = self.contract.functions.revokeDocument(int(doc_id), Web3.to_checksum_address(requester))
         self._send(fn)
 
+    @_chain_errors
     def get_inbox(self, receiver: str) -> list[int]:
         """Free (no gas) read of every doc_id addressed to `receiver`."""
         return list(self.contract.functions.getInbox(Web3.to_checksum_address(receiver)).call())
 
+    @_chain_errors
     def get_document_info(self, doc_id: int) -> dict:
         """Free (no gas) read of a document's full on-chain metadata."""
         cid, sender, receiver, view_limit, views_remaining, revoked, timestamp = (
@@ -151,6 +181,7 @@ class SafeDoxChain:
             "timestamp": timestamp,
         }
 
+    @_chain_errors
     def can_access(self, doc_id: int, requester: str) -> bool:
         return bool(
             self.contract.functions.canAccess(int(doc_id), Web3.to_checksum_address(requester)).call()

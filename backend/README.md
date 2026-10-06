@@ -76,6 +76,7 @@ the mobile app, so you can debug backend issues in isolation.
 | `POST /api/upload` | Receive ciphertext + wrapped key, pin to IPFS, record on-chain (accepts `receiver_username`, `allow_download`, `expires_in`) |
 | `GET /api/inbox/<address>` | Documents shared with this address (with filename, sender username, status flags) |
 | `GET /api/sent/<address>` | Documents this address has sent |
+| `POST /api/prepare` | Start downloading + verifying a document in the background when the receiver clicks it (spends no view) |
 | `POST /api/access` | Verify, tamper-check, spend one view, return ciphertext + wrapped key |
 | `POST /api/revoke` | Sender revokes access (on-chain) |
 | `POST /api/erase` | Sender erases the file from IPFS (right to erasure); on-chain record stays |

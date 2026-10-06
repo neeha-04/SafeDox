@@ -15,7 +15,7 @@ Source: `Synopsis.pdf` and `SafeDox_Project_Documentation.pdf` (Objectives 1–4
 | 9 | Receiver flow: "My Documents" with views remaining; open in the SafeDox viewer; "View limit reached" on the next attempt | My Documents page, in-page viewer | Done |
 | 10 | Sender can revoke before the limit is reached | Sent tab -> Revoke | Done |
 | 11 | **Right to erasure:** unpin from Pinata; file unavailable; on-chain record intact | Sent tab -> Erase file, `/api/erase`, On-chain record view | Done |
-| 11b | Transactions "permanent and publicly auditable"; complete sharing + access audit trail | Share transaction and every open shown with Etherscan links (`/api/history`) | Done (opens before this version are visible on Etherscan under the contract's events) |
+| 11b | Transactions "permanent and publicly auditable"; complete sharing + access audit trail | Recorded on-chain and in `/api/history`; the UI shows only a plain "Details" view (CIDs/Etherscan hidden at your request) | Done |
 | 12 | End-to-end evaluation (Objective 4: ciphertext-only, 100 bit-flips, contract lifecycle, erasure) | — | **Skipped at your request** (scripts were delivered earlier in `backend/evaluation/`) |
 | 13 | Mobile (Flutter) app | `mobile/` | Not touched; the web client is the working front end |
 

@@ -299,10 +299,25 @@ def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allo
     conn.close()
 
 
+ACCESS_WINDOW_SECS = 5 * 86400  # every share stops working 5 days after it was shared
+
+
+def effective_deadline(expires_at, created_at):
+    """Earlier of the sender's chosen expiry and the 5-day access window (applies to old shares too)."""
+    import calendar, time as _t
+    try:
+        hard = calendar.timegm(_t.strptime(created_at, "%Y-%m-%d %H:%M:%S")) + ACCESS_WINDOW_SECS
+    except Exception:
+        return expires_at
+    if expires_at:  # sender chose an expiry (24h-7d): honour it, never beyond 7 days
+        return min(expires_at, hard + 2 * 86400)
+    return hard  # old shares with no expiry: 5-day window
+
+
 def get_wrapped_key(doc_id: int) -> dict | None:
     conn = get_connection()
     row = conn.execute(
-        "SELECT wrapped_key, filename, allow_download, expires_at, erased FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
+        "SELECT wrapped_key, filename, allow_download, expires_at, erased, created_at FROM wrapped_keys WHERE doc_id = ?", (doc_id,)
     ).fetchone()
     conn.close()
     if not row:
@@ -311,7 +326,7 @@ def get_wrapped_key(doc_id: int) -> dict | None:
         "wrapped_key": row["wrapped_key"],
         "filename": row["filename"],
         "allow_download": bool(row["allow_download"]),
-        "expires_at": row["expires_at"],
+        "expires_at": effective_deadline(row["expires_at"], row["created_at"]),
         "erased": bool(row["erased"]),
     }
 
@@ -323,12 +338,12 @@ def get_doc_meta(doc_ids: list[int]) -> dict:
     conn = get_connection()
     marks = ",".join("?" * len(doc_ids))
     rows = conn.execute(
-        f"SELECT doc_id, filename, allow_download, expires_at, erased, wrap_pubkey FROM wrapped_keys WHERE doc_id IN ({marks})",
+        f"SELECT doc_id, filename, allow_download, expires_at, erased, wrap_pubkey, created_at FROM wrapped_keys WHERE doc_id IN ({marks})",
         list(doc_ids),
     ).fetchall()
     conn.close()
     return {
-        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": r["expires_at"], "erased": bool(r["erased"]), "wrap_pubkey": r["wrap_pubkey"]}
+        r["doc_id"]: {"filename": r["filename"], "allow_download": bool(r["allow_download"]), "expires_at": effective_deadline(r["expires_at"], r["created_at"]), "erased": bool(r["erased"]), "wrap_pubkey": r["wrap_pubkey"]}
         for r in rows
     }
 

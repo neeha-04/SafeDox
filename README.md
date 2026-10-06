@@ -43,8 +43,8 @@ Set `NO_BROWSER=1` to stop it opening a browser. After updating files, **stop an
   CID stored on-chain. A mismatch blocks access ("TAMPER DETECTED"). Decryption also fails if any bit changes.
 - **Revoke / erase:** from the Sent tab a sender can revoke access at any time, or **erase the file** from IPFS
   (right to erasure). The blockchain record stays as the audit trail.
-- **On-chain record:** every sent document shows its CID, parties, views, status, the share **transaction**
-  and each recorded **open**, with links to Etherscan.
+- **Details:** each sent document shows who it went to, views used, status and when it was opened (technical
+  blockchain data is kept out of the interface).
 - **Key backup:** your encryption key is stored in your browser; a copy encrypted with your password is
   kept so you can log in on any browser/device and still open your documents.
 - **Also:** Home dashboard, "How it works" (Learn) tab, light/dark/system theme, password strength meter,
