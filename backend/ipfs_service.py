@@ -11,8 +11,7 @@ set as the PINATA_JWT environment variable.
 
 import io
 import os
-import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
 
 import requests
 
@@ -20,24 +19,83 @@ PINATA_PIN_URL = "https://api.pinata.cloud/pinning/pinFileToIPFS"
 PINATA_UNPIN_URL = "https://api.pinata.cloud/pinning/unpin"
 # Public gateway fallback if you don't want to use Pinata's own gateway.
 IPFS_GATEWAY = os.environ.get("IPFS_GATEWAY", "https://gateway.pinata.cloud/ipfs")
-
-
-# Extra public gateways, used only if the primary one is slow or failing. Safe because the
-# caller verifies every download against the on-chain CID before trusting it.
-FALLBACK_GATEWAYS = ["https://ipfs.io/ipfs", "https://dweb.link/ipfs", "https://w3s.link/ipfs"]
-FALLBACK_DELAY_SECONDS = 4  # start the next gateway this much later if nobody has answered yet
+# Tried in order after the primary gateway fails (SSL/network errors, 429, 5xx).
+FALLBACK_GATEWAYS = [
+    "https://gateway.pinata.cloud/ipfs",
+    "https://ipfs.io/ipfs",
+    "https://cloudflare-ipfs.com/ipfs",
+    "https://dweb.link/ipfs",
+]
 
 
 class IPFSError(Exception):
     pass
 
 
-class ContentMismatch(IPFSError):
-    """A gateway answered, but no answer matched the expected CID. `data` holds the first answer."""
+# --- Local CIDv0 computation (UnixFS, 256 KiB chunks, balanced DAG) ----------
+# Lets verify_cid check integrity without re-uploading the whole file.
+import hashlib
 
-    def __init__(self, message: str, data: bytes):
-        super().__init__(message)
-        self.data = data
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_CHUNK = 262144
+_MAX_LINKS = 174
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _b58(raw: bytes) -> str:
+    n = int.from_bytes(raw, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _B58[r] + out
+    return "1" * (len(raw) - len(raw.lstrip(b"\0"))) + out
+
+
+def _node(links: list, unixfs: bytes) -> tuple:
+    """links: [(digest, tsize)]. Returns (digest, total_serialized_size)."""
+    body = b""
+    for digest, tsize in links:
+        mh = b"\x12\x20" + digest
+        link = b"\x0a" + _varint(len(mh)) + mh + b"\x12\x00" + b"\x18" + _varint(tsize)
+        body += b"\x12" + _varint(len(link)) + link
+    body += b"\x0a" + _varint(len(unixfs)) + unixfs
+    return hashlib.sha256(body).digest(), len(body)
+
+
+def compute_cid_v0(data: bytes) -> str:
+    # level entries: (digest, tsize, filesize)
+    level = []
+    chunks = [data[i:i + _CHUNK] for i in range(0, len(data), _CHUNK)] or [b""]
+    for c in chunks:
+        uf = b"\x08\x02" + (b"\x12" + _varint(len(c)) + c if c else b"") + b"\x18" + _varint(len(c))
+        d, size = _node([], uf)
+        level.append((d, size, len(c)))
+    while len(level) > 1:
+        nxt = []
+        for i in range(0, len(level), _MAX_LINKS):
+            group = level[i:i + _MAX_LINKS]
+            if len(group) == 1:
+                nxt.append(group[0])
+                continue
+            fsize = sum(g[2] for g in group)
+            uf = b"\x08\x02\x18" + _varint(fsize) + b"".join(b"\x20" + _varint(g[2]) for g in group)
+            d, size = _node([(g[0], g[1]) for g in group], uf)
+            nxt.append((d, size + sum(g[1] for g in group), fsize))
+        level = nxt
+    if len(chunks) == 1:
+        return _b58(b"\x12\x20" + level[0][0])
+    return _b58(b"\x12\x20" + level[0][0])
 
 
 def _pinata_headers() -> dict:
@@ -61,9 +119,9 @@ def upload_ciphertext(ciphertext: bytes, filename: str = "document.enc") -> str:
     """
     files = {"file": (filename, io.BytesIO(ciphertext))}
     try:
-        response = requests.post(PINATA_PIN_URL, files=files, headers=_pinata_headers(), timeout=(10, 120))
-    except requests.RequestException as e:
-        raise IPFSError(f"Could not reach Pinata ({type(e).__name__}). Check your internet connection and try again.") from e
+        response = requests.post(PINATA_PIN_URL, files=files, headers=_pinata_headers(), timeout=60)
+    except requests.exceptions.RequestException as e:
+        raise IPFSError(f"Could not reach Pinata API: {e}") from e
 
     if response.status_code != 200:
         raise IPFSError(f"Pinata upload failed ({response.status_code}): {response.text}")
@@ -74,57 +132,50 @@ def upload_ciphertext(ciphertext: bytes, filename: str = "document.enc") -> str:
     return cid
 
 
-def _get_one(gateway: str, cid: str, delay: float, cancel: threading.Event) -> bytes:
-    if delay and cancel.wait(delay):
-        raise IPFSError("cancelled")  # another gateway already delivered
-    try:
-        response = requests.get(f"{gateway.rstrip('/')}/{cid}", timeout=(5, 25))
-    except requests.RequestException as e:
-        raise IPFSError(f"{gateway}: {type(e).__name__}") from e
-    if response.status_code != 200:
-        raise IPFSError(f"{gateway}: HTTP {response.status_code}")
-    return response.content
-
-
-def fetch_ciphertext(cid: str, verify=None) -> bytes:
+def fetch_ciphertext(cid: str) -> bytes:
     """
-    Downloads encrypted document bytes from IPFS by CID.
-
-    The configured gateway is tried first; if it has not answered after a few
-    seconds the fallback gateways are started too and the first answer that
-    passes `verify` wins. `verify(bytes) -> bool` is the tamper check (does
-    these bytes hash to the on-chain CID?), so a wrong or hostile gateway can
-    never get its content accepted.
-
-    Raises IPFSError if nothing could be downloaded (network/timeouts/404) and
-    ContentMismatch if gateways answered but nothing matched the CID.
+    Downloads encrypted document bytes from IPFS by CID, via the configured
+    gateway. The caller (see blockchain_service.py / app.py) is responsible
+    for re-hashing the returned bytes and comparing against the on-chain CID
+    before trusting the content — this function does not do that check
+    itself, since "fetch" and "verify" are kept as separate, independently
+    testable steps.
     """
-    primary = IPFS_GATEWAY.rstrip("/")
-    gateways = [primary] + [g for g in FALLBACK_GATEWAYS if g.rstrip("/") != primary]
-    cancel = threading.Event()
-    pool = ThreadPoolExecutor(max_workers=len(gateways))
-    futures = {pool.submit(_get_one, g, cid, i * FALLBACK_DELAY_SECONDS, cancel): g for i, g in enumerate(gateways)}
-    errors: list[str] = []
-    first_bad: bytes | None = None
-    try:
-        for future in as_completed(futures):
+    gateways = [IPFS_GATEWAY.rstrip("/")] + [g for g in FALLBACK_GATEWAYS if g != IPFS_GATEWAY.rstrip("/")]
+    errors = []
+    first_unmatched = None  # a 200 response whose bytes did not hash to the CID
+    for gw in gateways:
+        for attempt in range(2):
             try:
-                data = future.result()
-            except IPFSError as e:
-                errors.append(str(e))
+                response = requests.get(f"{gw}/{cid}", timeout=60)
+            except requests.exceptions.RequestException as e:
+                errors.append(f"{gw}: {type(e).__name__}")
+                time.sleep(1)
                 continue
-            if verify is not None and not verify(data):
-                errors.append(f"{futures[future]}: content did not match the CID")
-                first_bad = first_bad if first_bad is not None else data
+            if response.status_code == 200:
+                data = response.content
+                try:
+                    ok = compute_cid_v0(data) == cid
+                except Exception:
+                    ok = False
+                if ok:
+                    return data  # verified locally, no further check needed
+                # Wrong bytes (error page, truncated or throttled response, or real tampering):
+                # do not trust it; try the next gateway before giving up.
+                print(f"[ipfs] {gw} returned {len(data)} bytes that do NOT match {cid} (starts {data[:24]!r})", flush=True)
+                errors.append(f"{gw}: content did not match the CID")
+                if first_unmatched is None:
+                    first_unmatched = data
+                break
+            errors.append(f"{gw}: HTTP {response.status_code}")
+            if response.status_code in (429, 500, 502, 503, 504):
+                time.sleep(1)
                 continue
-            return data
-    finally:
-        cancel.set()
-        pool.shutdown(wait=False, cancel_futures=True)
-
-    if first_bad is not None:
-        raise ContentMismatch(f"IPFS content for {cid} did not match its CID", first_bad)
-    raise IPFSError(f"IPFS fetch failed for CID {cid}: " + "; ".join(errors))
+            break  # 403/404 etc. won't improve on retry; try next gateway
+    if first_unmatched is not None:
+        # No gateway gave matching bytes. Hand them back so the caller's tamper check decides.
+        return first_unmatched
+    raise IPFSError(f"IPFS fetch failed for CID {cid}; tried: " + "; ".join(errors))
 
 
 def unpin(cid: str) -> None:
@@ -136,9 +187,9 @@ def unpin(cid: str) -> None:
     audit trail (that a document with this CID once existed) is untouched.
     """
     try:
-        response = requests.delete(f"{PINATA_UNPIN_URL}/{cid}", headers=_pinata_headers(), timeout=(10, 30))
-    except requests.RequestException as e:
-        raise IPFSError(f"Could not reach Pinata ({type(e).__name__}). Check your internet connection and try again.") from e
+        response = requests.delete(f"{PINATA_UNPIN_URL}/{cid}", headers=_pinata_headers(), timeout=30)
+    except requests.exceptions.RequestException as e:
+        raise IPFSError(f"Could not reach Pinata API: {e}") from e
     if response.status_code not in (200, 202):
         raise IPFSError(f"Pinata unpin failed ({response.status_code}): {response.text}")
 
@@ -160,4 +211,24 @@ def verify_cid(data: bytes, expected_cid: str) -> str:
     Returns the freshly computed CID. Caller compares it to `expected_cid`
     (e.g. `verify_cid(data, on_chain_cid) == on_chain_cid`).
     """
-    return upload_ciphertext(data, filename="verify.enc")
+    # Fast path: compute the CID locally (no network). If it matches, we're done.
+    try:
+        local = compute_cid_v0(data)
+    except Exception:
+        local = None
+    if local == expected_cid:
+        return local
+    # Slow path (also covers any chunking-scheme mismatch): ask Pinata.
+    last = None
+    for attempt in range(3):  # Pinata's API can drop a connection now and then
+        try:
+            return upload_ciphertext(data, filename="verify.enc")
+        except IPFSError as e:
+            last = e
+            if "Could not reach" not in str(e):
+                raise
+            time.sleep(1.5 * (attempt + 1))
+    raise IPFSError(
+        "The file's fingerprint did not match locally and Pinata's API could not be reached to double-check it "
+        f"({last}). This is usually a network hiccup; try again in a moment."
+    )

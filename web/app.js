@@ -6,6 +6,7 @@ import { Api } from './api.js';
 import { ico, hydrateIcons } from './icons.js';
 import { renderAbout } from './about.js';
 import { initPwa, onInstallState, promptInstall } from './pwa.js';
+import './installsheet.js';
 
 const api = new Api(); // same origin — see api.js
 let identity = null; // { address, publicKeyHex, privateKeyJwk, username }
