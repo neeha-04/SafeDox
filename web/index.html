@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>SafeDox — private document sharing</title>
 <meta name="description" content="Share documents that can't be copied away: encrypted on your device, view-only by default, limits enforced on-chain." />
-<meta name="theme-color" content="#0b101a" />
+<meta name="theme-color" content="#070b14" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="SafeDox" />
@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
 <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-<script>(function(){try{var p=localStorage.getItem("safedox-theme-pref")||localStorage.getItem("safedox-theme")||"system";var t=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;document.documentElement.dataset.theme=t;document.documentElement.dataset.themePref=p;var m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==="light"?"#f5f2ea":"#0b101a"}catch(e){document.documentElement.dataset.theme="dark"}})()</script>
+<script>(function(){try{var p=localStorage.getItem("safedox-theme-pref")||localStorage.getItem("safedox-theme")||"system";var t=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;document.documentElement.dataset.theme=t;document.documentElement.dataset.themePref=p;var m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==="light"?"#f6f7fd":"#070b14"}catch(e){document.documentElement.dataset.theme="dark"}})()</script>
 <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="fonts/fonts.css" />
 <link rel="stylesheet" href="style.css" />
@@ -373,5 +373,6 @@
 <div class="toasts" id="toasts"></div>
 
 <script type="module" src="app.js"></script>
+<script type="module" src="landing.js"></script>
 </body>
 </html>

@@ -62,7 +62,7 @@ onInstallState((st) => {
   document.querySelectorAll('[data-install-open]').forEach((b) => { b.hidden = st.installed; });
   if (st.installed) return hide();
   if (snoozed()) return;
-  if (st.canInstall) show('prompt');
+  if (st.canInstall && !document.getElementById('landing')) show('prompt'); // the tour has its own install step
 });
 if (isIos && !window.navigator.standalone && !snoozed()) setTimeout(() => show('ios'), 900);
 window.addEventListener('appinstalled', hide);

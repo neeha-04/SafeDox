@@ -182,7 +182,7 @@ function applyTheme(pref) {
   document.documentElement.dataset.theme = t;
   document.documentElement.dataset.themePref = pref;
   try { localStorage.setItem('safedox-theme-pref', pref); } catch (_) { /* private mode */ }
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'light' ? '#f5f2ea' : '#0b101a');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t === 'light' ? '#f6f7fd' : '#070b14');
   document.querySelectorAll('#theme-pref .seg-opt').forEach((b) => b.classList.toggle('active', b.dataset.pref === pref));
 }
 
