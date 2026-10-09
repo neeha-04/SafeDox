@@ -20,5 +20,5 @@ and `FEATURE_KEY_BACKUP`.
 Viewer protections (deterrents, not guarantees): in-page rendering on canvas, no download unless the sender
 allowed it, blocked right-click/copy/save/print shortcuts, username watermark. No browser can stop screenshots.
 
-Crypto differences from the Flutter app are listed in the root `README.md`; documents encrypted by this client
-cannot be opened by the Flutter client and vice versa.
+The Flutter app in `../app` uses the identical scheme (P-256 ECDH + HKDF + AES-256-GCM), so the same account and
+documents work on web and phone.

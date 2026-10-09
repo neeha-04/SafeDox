@@ -1,0 +1,94 @@
+name: Build Android APK
+
+# Builds the Flutter app and commits it to backend/downloads/SafeDox.apk.
+# Render auto-deploys that commit, and https://YOUR-APP.onrender.com/download serves it.
+#
+# One-time setup (GitHub repo -> Settings -> Secrets and variables -> Actions -> "Variables"):
+#   SAFEDOX_SERVER = https://YOUR-APP.onrender.com      (your Render URL, no trailing slash)
+# Repo -> Settings -> Actions -> General -> Workflow permissions -> "Read and write permissions".
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', 'web/icons/**', '.github/workflows/build-apk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SERVER_URL: ${{ vars.SAFEDOX_SERVER }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the server address is configured
+        run: |
+          if [ -z "$SERVER_URL" ]; then
+            echo "::error::Set the repository variable SAFEDOX_SERVER to your Render URL (e.g. https://safedox.onrender.com)."
+            exit 1
+          fi
+          case "$SERVER_URL" in https://*) ;; *) echo "::error::SAFEDOX_SERVER must start with https://"; exit 1;; esac
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          channel: stable
+          cache: true
+
+      - name: Generate the Android project
+        working-directory: app
+        run: |
+          flutter create --org com.safedox --project-name safedox_app --platforms=android .
+          pip install pillow
+          bash tool/setup_android.sh
+          rm -f test/widget_test.dart   # stock test from `flutter create` does not match this app
+
+      - name: Install packages
+        working-directory: app
+        run: flutter pub get
+
+      - name: Analyze (errors fail the build)
+        working-directory: app
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Crypto tests (must interoperate with the web app)
+        working-directory: app
+        run: flutter test
+
+      - name: Build release APK
+        working-directory: app
+        run: flutter build apk --release --dart-define=SERVER=${SERVER_URL%/}
+
+      - name: Publish APK into the backend
+        run: |
+          mkdir -p backend/downloads
+          cp app/build/app/outputs/flutter-apk/app-release.apk backend/downloads/SafeDox.apk
+          ls -lh backend/downloads/SafeDox.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SafeDox-apk
+          path: backend/downloads/SafeDox.apk
+
+      - name: Commit APK (triggers the Render deploy)
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f backend/downloads/SafeDox.apk
+          git diff --cached --quiet && { echo "APK unchanged"; exit 0; }
+          git commit -m "Build Android APK [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+          git push

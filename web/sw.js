@@ -4,11 +4,11 @@
 // Strategy for the app shell: network-first (so updates show up immediately),
 // falling back to the saved copy when you're offline.
 
-const CACHE = 'safedox-shell-v13';
+const CACHE = 'safedox-shell-v20';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/api.js', '/crypto.js', '/storage.js', '/about.js', '/pwa.js', '/icons.js',
   '/fonts/fonts.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png',
-  '/installsheet.js', '/landing.js', '/vendor/pdf.min.js', '/vendor/pdf.worker.min.js', '/vendor/mammoth.browser.min.js',
+  '/installsheet.js', '/landing.js', '/polish.css', '/polish.js', '/vendor/pdf.min.js', '/vendor/pdf.worker.min.js', '/vendor/mammoth.browser.min.js',
 ];
 
 self.addEventListener('install', (event) => {
@@ -28,6 +28,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return; // private data: never cached
+  if (url.pathname.startsWith('/downloads/') || url.pathname === '/download') return; // big files / always fresh
 
   event.respondWith(
     fetch(req)

@@ -2,11 +2,22 @@ services:
   - type: web
     name: safedox
     runtime: python
-    plan: free
+    # A persistent disk (needed so accounts and documents survive restarts and redeploys)
+    # is only available on paid plans. On the free plan the SQLite file is wiped on every restart.
+    plan: starter
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    # --timeout 180: sharing/opening a document writes to the blockchain and can take well over
+    #   gunicorn's default 30 s, which would kill the request mid-transaction.
+    # --workers 1 --threads 8: the app keeps in-memory caches, so use one process with several threads.
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 180
+    healthCheckPath: /api/health
+    autoDeploy: true
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: NO_BROWSER
+        value: "1"
       - key: PINATA_JWT
         sync: false
       - key: IPFS_GATEWAY

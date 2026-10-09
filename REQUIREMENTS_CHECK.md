@@ -17,7 +17,7 @@ Source: `Synopsis.pdf` and `SafeDox_Project_Documentation.pdf` (Objectives 1–4
 | 11 | **Right to erasure:** unpin from Pinata; file unavailable; on-chain record intact | Sent tab -> Erase file, `/api/erase`, On-chain record view | Done |
 | 11b | Transactions "permanent and publicly auditable"; complete sharing + access audit trail | Recorded on-chain and in `/api/history`; the UI shows only a plain "Details" view (CIDs/Etherscan hidden at your request) | Done |
 | 12 | End-to-end evaluation (Objective 4: ciphertext-only, 100 bit-flips, contract lifecycle, erasure) | — | **Skipped at your request** (scripts were delivered earlier in `backend/evaluation/`) |
-| 13 | Mobile (Flutter) app | `mobile/` | Not touched; the web client is the working front end |
+| 13 | Mobile (Flutter) app | `app/` | Done: register/login, inbox, send, sent (revoke/erase), offline downloads, PDF + Word viewer, screenshot blocking. Same account and crypto as the web app. |
 
 ## Your own requests (not in the PDFs)
 Auto-open Chrome, view-only by default with sender-enabled download, usernames, light/dark mode, password strength + show/hide, "How it works" tab, installable app.

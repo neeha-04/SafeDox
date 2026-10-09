@@ -753,21 +753,21 @@ function openConfirmModal(doc) {
   } else if (!doc.allow_download) {
     notice = `<div class="notice">${ico('eye')}<div>View only: you'll read it inside SafeDox. Downloading is turned off by the sender.</div></div>`;
   } else {
-    notice = `<div class="notice">${ico('download')}<div><b>Download to app</b> uses 1 view, then you can open it offline from the <b>Downloads</b> tab as often as you like until it expires — no more views are used. <b>View once</b> just reads it now.</div></div>`;
+    notice = `<div class="notice">${ico('download')}<div>The sender allowed download. <b>Download to app</b> uses 1 view to save the document inside SafeDox, then you can open it offline from the <b>Downloads</b> tab as often as you like until it expires — no more views are used.</div></div>`;
   }
 
   openModal(`
     <h2>Open “${escapeHtml(name)}”?</h2>
-    <p>This uses <b>1 of your ${doc.views_remaining}</b> remaining views. The smart contract counts it permanently — closing the viewer doesn't give it back.</p>
+    <p>${doc.allow_download
+      ? `Downloading uses <b>1 view</b> to save a copy in SafeDox. After that you can open it as many times as you like until it expires.`
+      : `This uses <b>1 of your ${doc.views_remaining}</b> remaining views. The smart contract counts it permanently — closing the viewer doesn't give it back.`}</p>
     ${notice}
     <div class="modal-actions">
       <button class="btn secondary" id="m-cancel">Cancel</button>
-      ${doc.allow_download ? `<button class="btn secondary" id="m-view" ${blocked ? 'disabled' : ''}>View once</button>` : ''}
       <button class="btn primary" id="m-confirm" ${blocked ? 'disabled' : ''}>${doc.allow_download ? 'Download to app' : 'Use 1 view &amp; open'}</button>
     </div>`);
   $('m-cancel').onclick = closeModal;
   $('m-confirm').onclick = () => runAccessFlow(doc, !!doc.allow_download);
-  if ($('m-view')) $('m-view').onclick = () => runAccessFlow(doc, false);
 }
 
 async function runAccessFlow(doc, save = false) {
@@ -1127,7 +1127,7 @@ function renderHome() {
 
     <div class="section-title"><h2>Quick actions</h2></div>
     <div class="quick-grid">
-      <button class="quick primary-q" data-go="send"><div class="q-icon">${ico('send')}</div><div><strong>Share a document</strong><span>Encrypt and share with an @username.</span></div></button>
+      <button class="quick" data-go="send"><div class="q-icon">${ico('send')}</div><div><strong>Share a document</strong><span>Encrypt and share with an @username.</span></div></button>
       <button class="quick" data-go="inbox"><div class="q-icon">${ico('inbox')}</div><div><strong>My Documents</strong><span>Read what people shared with you.</span></div></button>
       <button class="quick" data-go="learn"><div class="q-icon">${ico('book')}</div><div><strong>How it works</strong><span>The tech behind your privacy.</span></div></button>
     </div>

@@ -33,6 +33,32 @@ class BlockchainError(Exception):
     pass
 
 
+def _retry_reads(fn):
+    """Free read calls are safe to repeat. Alchemy / flaky networks / VPNs / antivirus sometimes
+    drop an idle keep-alive connection (SSL UNEXPECTED_EOF_WHILE_READING). Retrying with a fresh
+    connection fixes it, so the user never sees that error for a one-off blip."""
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        delay = 0.4
+        for attempt in range(4):
+            try:
+                return fn(self, *args, **kwargs)
+            except Exception as e:  # noqa: BLE001
+                text = str(e)
+                transient = any(
+                    k in text for k in ("SSLError", "SSLEOF", "Max retries exceeded", "ConnectionError",
+                                        "Connection aborted", "Connection reset", "ReadTimeout", "429")
+                )
+                if not transient or attempt == 3:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+                self._reset_session()
+
+    return wrapper
+
+
 try:
     from web3.exceptions import TimeExhausted
 except Exception:  # pragma: no cover
@@ -80,13 +106,8 @@ class SafeDoxChain:
                 "must all be set (see backend/.env.example)."
             )
 
-        self.w3 = Web3(Web3.HTTPProvider(rpc_url))
-        # Sepolia is a PoA-derived testnet; this middleware handles its
-        # slightly different block header format.
-        self.w3.middleware_onion.inject(POA_MIDDLEWARE, layer=0)
-
-        if not self.w3.is_connected():
-            raise BlockchainError(f"Could not connect to RPC endpoint: {rpc_url}")
+        self._rpc_url = rpc_url
+        self._connect()
 
         with open(ABI_PATH) as f:
             abi = json.load(f)
@@ -95,6 +116,18 @@ class SafeDoxChain:
             address=Web3.to_checksum_address(contract_address), abi=abi
         )
         self.relayer_account = self.w3.eth.account.from_key(relayer_key)
+
+    def _connect(self):
+        self.w3 = Web3(Web3.HTTPProvider(self._rpc_url, request_kwargs={"timeout": 30}))
+        # Sepolia is a PoA-derived testnet; this middleware handles its
+        # slightly different block header format.
+        self.w3.middleware_onion.inject(POA_MIDDLEWARE, layer=0)
+
+    def _reset_session(self):
+        """Open a fresh HTTPS connection pool so a dead keep-alive connection is not reused."""
+        old = self.contract
+        self._connect()
+        self.contract = self.w3.eth.contract(address=old.address, abi=old.abi)
 
     # -- internal helper --------------------------------------------------
 
@@ -176,11 +209,13 @@ class SafeDoxChain:
         self._send(fn)
 
     @_chain_errors
+    @_retry_reads
     def get_inbox(self, receiver: str) -> list[int]:
         """Free (no gas) read of every doc_id addressed to `receiver`."""
         return list(self.contract.functions.getInbox(Web3.to_checksum_address(receiver)).call())
 
     @_chain_errors
+    @_retry_reads
     def get_document_info(self, doc_id: int) -> dict:
         """Free (no gas) read of a document's full on-chain metadata."""
         cid, sender, receiver, view_limit, views_remaining, revoked, timestamp = (
@@ -198,6 +233,7 @@ class SafeDoxChain:
         }
 
     @_chain_errors
+    @_retry_reads
     def can_access(self, doc_id: int, requester: str) -> bool:
         return bool(
             self.contract.functions.canAccess(int(doc_id), Web3.to_checksum_address(requester)).call()
