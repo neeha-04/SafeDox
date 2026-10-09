@@ -69,6 +69,17 @@ import ipfs_service
 from blockchain_service import BlockchainError, get_chain
 from ipfs_service import IPFSError
 
+# eth-hash loads its keccak backend lazily on the first hash. With gunicorn's worker threads, two
+# simultaneous first requests can race and one sees a half-imported module ("module
+# 'eth_hash.backends.pycryptodome' does not have 'backend' attribute"). Load it once, up front.
+try:
+    from eth_hash.auto import keccak as _warm_keccak
+    from web3 import Web3 as _WarmWeb3
+    _warm_keccak(b"")
+    _WarmWeb3.keccak(text="warmup")
+except Exception as _e:  # never block startup on a warm-up
+    print(f"[warn] keccak warm-up failed: {_e}")
+
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
 API_VERSION = 8
