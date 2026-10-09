@@ -61,7 +61,7 @@ load_dotenv()  # reads .env in this directory, if present
 
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 from flask_cors import CORS
 
 import database
@@ -104,6 +104,66 @@ def service_worker():
     resp.headers["Cache-Control"] = "no-cache"
     resp.headers["Service-Worker-Allowed"] = "/"
     return resp
+
+
+# ---------------------------------------------------------------------------
+# App downloads. The Android APK is built by .github/workflows/build-apk.yml and
+# committed to backend/downloads/SafeDox.apk, so every deploy serves the latest one.
+# Optional: set APK_URL (e.g. a GitHub Releases link) to redirect instead.
+# ---------------------------------------------------------------------------
+DOWNLOADS_DIR = Path(__file__).parent / "downloads"
+APK_NAME = "SafeDox.apk"
+
+
+@app.route("/download")
+def download_page():
+    """Landing page: detects phone vs laptop and offers the right install option."""
+    resp = send_from_directory(app.static_folder, "download.html")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/downloads/" + APK_NAME)
+def download_apk():
+    apk = DOWNLOADS_DIR / APK_NAME
+    if apk.exists():
+        return send_from_directory(
+            DOWNLOADS_DIR, APK_NAME, as_attachment=True, download_name=APK_NAME,
+            mimetype="application/vnd.android.package-archive",
+        )
+    external = os.environ.get("APK_URL")
+    if external:
+        return redirect(external, code=302)
+    return error_response("The Android app has not been built yet. Run the 'Build Android APK' workflow on GitHub.", 404)
+
+
+@app.route("/download/qr.svg")
+def download_qr():
+    """QR code of this site's /download page, so a laptop visitor can scan it with their phone."""
+    import io
+
+    import segno
+
+    proto = (request.headers.get("X-Forwarded-Proto", request.scheme) or "https").split(",")[0].strip()
+    if proto not in ("http", "https"):
+        proto = "https"
+    url = f"{proto}://{request.host}/download"
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="svg", scale=6, border=2, dark="#0e1424", light="#ffffff", xmldecl=False)
+    resp = Response(buf.getvalue(), mimetype="image/svg+xml")
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+@app.route("/api/app_info", methods=["GET"])
+def app_info():
+    apk = DOWNLOADS_DIR / APK_NAME
+    info = {"apk_available": apk.exists() or bool(os.environ.get("APK_URL"))}
+    if apk.exists():
+        st = apk.stat()
+        info["apk_size_mb"] = round(st.st_size / (1024 * 1024), 1)
+        info["apk_updated"] = int(st.st_mtime)
+    return jsonify(info)
 
 
 @app.after_request

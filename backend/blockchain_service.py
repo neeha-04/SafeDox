@@ -56,6 +56,13 @@ def _chain_errors(fn):
             text = str(e)
             if "insufficient funds" in text.lower():
                 raise BlockchainError("The SafeDox relayer wallet has run out of Sepolia ETH. Top it up from a Sepolia faucet and try again.") from e
+            if "not the authorized relayer" in text or "not the trusted relayer" in text:
+                raise BlockchainError(
+                    "The contract at CONTRACT_ADDRESS does not recognise this RELAYER_PRIVATE_KEY wallet as its relayer. "
+                    "Use the same wallet that deployed the contract, or redeploy the contract with this wallet."
+                ) from e
+            if "cannot share with yourself" in text:
+                raise BlockchainError("You cannot send a document to yourself.") from e
             raise BlockchainError(f"Blockchain error ({type(e).__name__}): {text[:300]}") from e
 
     return wrapper
@@ -94,19 +101,28 @@ class SafeDoxChain:
     def _send(self, fn):
         """Signs and sends a contract write transaction using the relayer wallet."""
         nonce = self.w3.eth.get_transaction_count(self.relayer_account.address)
+        # No hard-coded gas limit: web3 asks the node to simulate the call first. If the contract
+        # would reject it, that simulation raises with the contract's own reason (e.g. "caller is not
+        # the authorized relayer") BEFORE any ETH is spent, instead of a mined-and-reverted tx hash.
         tx = fn.build_transaction(
             {
                 "from": self.relayer_account.address,
                 "nonce": nonce,
-                "gas": 300_000,
                 "gasPrice": self.w3.eth.gas_price * 5 // 4,  # +25% so the transaction is picked up in the next block
             }
         )
+        tx["gas"] = int(tx["gas"] * 13 // 10) + 20_000  # headroom: state can change between estimate and mining
         signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
         tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
         receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120, poll_latency=0.5)
         if receipt.status != 1:
-            raise BlockchainError(f"Transaction reverted: {tx_hash.hex()}")
+            h = tx_hash.hex()
+            h = h if h.startswith("0x") else "0x" + h
+            out_of_gas = receipt.gasUsed >= tx["gas"] * 0.99
+            raise BlockchainError(
+                f"Transaction reverted ({'ran out of gas' if out_of_gas else 'rejected by the contract'}, "
+                f"gas used {receipt.gasUsed}/{tx['gas']}): {h}"
+            )
         return receipt
 
     # -- public API ---------------------------------------------------------

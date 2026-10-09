@@ -6,3 +6,4 @@ cryptography==46.0.6
 eciespy==0.4.6
 web3==8.0.0
 gunicorn==23.0.0
+segno==1.6.6
