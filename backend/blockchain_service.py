@@ -15,6 +15,7 @@ Required environment variables (see .env.example):
 import functools
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -246,8 +247,13 @@ class SafeDoxChain:
 _chain_instance: SafeDoxChain | None = None
 
 
+_chain_lock = threading.Lock()
+
+
 def get_chain() -> SafeDoxChain:
     global _chain_instance
     if _chain_instance is None:
-        _chain_instance = SafeDoxChain()
+        with _chain_lock:  # concurrent first requests must not each build (and half-import) their own
+            if _chain_instance is None:
+                _chain_instance = SafeDoxChain()
     return _chain_instance
