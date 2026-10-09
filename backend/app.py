@@ -69,16 +69,45 @@ import ipfs_service
 from blockchain_service import BlockchainError, get_chain
 from ipfs_service import IPFSError
 
-# eth-hash loads its keccak backend lazily on the first hash. With gunicorn's worker threads, two
-# simultaneous first requests can race and one sees a half-imported module ("module
-# 'eth_hash.backends.pycryptodome' does not have 'backend' attribute"). Load it once, up front.
+# Several crypto libraries (eth-hash, coincurve/eth-keys, eth-abi, eth-account, eciespy) import parts of
+# themselves lazily on first use. With gunicorn's worker threads, simultaneous first requests (the Inbox
+# and Sent pages fire several at once) can race and see a half-imported module, e.g.
+#   "module 'eth_hash.backends.pycryptodome' does not have 'backend' attribute"
+#   "partially initialized module 'coincurve' has no attribute 'keys'"
+# Exercise every one of them once, here, in a single thread, before any request is served.
+def _warm_up_crypto():
+    from eth_hash.auto import keccak
+    keccak(b"")
+    import coincurve
+    import coincurve.keys  # noqa: F401
+    from eth_keys import keys as eth_keys
+    pk = eth_keys.PrivateKey(b"\x01" * 32)
+    pk.public_key.to_address()
+    pk.sign_msg(b"warmup").recover_public_key_from_msg(b"warmup")
+    from eth_abi import encode as abi_encode, decode as abi_decode
+    abi_decode(["uint256", "address", "string"],
+               abi_encode(["uint256", "address", "string"], [1, "0x" + "00" * 20, "x"]))
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+    acct = Account.from_key(b"\x01" * 32)
+    acct.sign_message(encode_defunct(text="warmup"))
+    acct.sign_transaction({"to": "0x" + "00" * 20, "value": 0, "gas": 21000, "gasPrice": 1,
+                           "nonce": 0, "chainId": 11155111, "data": b""})
+    from ecies import encrypt as _enc, decrypt as _dec
+    from ecies.utils import generate_eth_key
+    k = generate_eth_key()
+    _dec(k.to_hex(), _enc(k.public_key.to_hex(), b"warmup"))
+    import encryption  # noqa: F401
+    try:
+        get_chain()  # builds the Web3 client + contract object (no network call)
+    except Exception:
+        pass  # env vars missing: the routes report that properly
+
+
 try:
-    from eth_hash.auto import keccak as _warm_keccak
-    from web3 import Web3 as _WarmWeb3
-    _warm_keccak(b"")
-    _WarmWeb3.keccak(text="warmup")
+    _warm_up_crypto()
 except Exception as _e:  # never block startup on a warm-up
-    print(f"[warn] keccak warm-up failed: {_e}")
+    print(f"[warn] crypto warm-up failed: {_e}")
 
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
