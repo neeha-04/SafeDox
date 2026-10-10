@@ -799,3 +799,17 @@ body.lp-open { overflow: hidden; }
   .dl-side .btn.sm { flex: 0 0 auto; }
   .doc-card .doc-side .btn.icon-only { margin-left: auto; }
 }
+
+/* Very long file names must never widen the page: let the grid column and cards shrink, and ellipsise the title */
+.doc-list { grid-template-columns: minmax(0, 1fr); }
+.doc-card { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.doc-info { min-width: 0; overflow: hidden; }
+.doc-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-meta { min-width: 0; }
+.app, main, .view, #inbox-content, #sent-content, #downloads-content { min-width: 0; max-width: 100%; }
+body { overflow-x: hidden; }
+
+/* Long file names everywhere else: pop-ups, record details, send summary - wrap instead of overflowing */
+.modal, .modal h2, .modal p, .modal b, .rec-row > *, #send-summary, #send-summary * { overflow-wrap: anywhere; word-break: break-word; }
+.modal { max-width: min(440px, 100%); box-sizing: border-box; }
+.file-chip strong, .viewer-title strong { min-width: 0; }
