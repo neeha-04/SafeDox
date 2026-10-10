@@ -4,7 +4,7 @@
 // Strategy for the app shell: network-first (so updates show up immediately),
 // falling back to the saved copy when you're offline.
 
-const CACHE = 'safedox-shell-v21';
+const CACHE = 'safedox-shell-v22';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/api.js', '/crypto.js', '/storage.js', '/about.js', '/pwa.js', '/icons.js',
   '/fonts/fonts.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png',
@@ -36,8 +36,11 @@ self.addEventListener('fetch', (event) => {
         if (res.ok) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));
+          return res;
         }
-        return res;
+        // Server answered with an error (e.g. 502 while Render restarts): prefer the saved copy so the
+        // app shell and the PDF viewer files keep working.
+        return caches.match(req).then((hit) => hit || res);
       })
       .catch(() => caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/index.html') : Response.error()))),
   );
