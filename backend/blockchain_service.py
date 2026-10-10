@@ -95,6 +95,9 @@ def _chain_errors(fn):
     return wrapper
 
 
+_TX_LOCK = threading.Lock()  # one transaction is signed/broadcast at a time (see SafeDoxChain._send)
+
+
 class SafeDoxChain:
     def __init__(self):
         rpc_url = os.environ.get("SEPOLIA_RPC_URL")
@@ -117,6 +120,7 @@ class SafeDoxChain:
             address=Web3.to_checksum_address(contract_address), abi=abi
         )
         self.relayer_account = self.w3.eth.account.from_key(relayer_key)
+        self._last_nonce = -1
 
     def _connect(self):
         self.w3 = Web3(Web3.HTTPProvider(self._rpc_url, request_kwargs={"timeout": 30}))
@@ -133,21 +137,34 @@ class SafeDoxChain:
     # -- internal helper --------------------------------------------------
 
     def _send(self, fn):
-        """Signs and sends a contract write transaction using the relayer wallet."""
-        nonce = self.w3.eth.get_transaction_count(self.relayer_account.address)
-        # No hard-coded gas limit: web3 asks the node to simulate the call first. If the contract
-        # would reject it, that simulation raises with the contract's own reason (e.g. "caller is not
-        # the authorized relayer") BEFORE any ETH is spent, instead of a mined-and-reverted tx hash.
-        tx = fn.build_transaction(
-            {
-                "from": self.relayer_account.address,
-                "nonce": nonce,
-                "gasPrice": self.w3.eth.gas_price * 5 // 4,  # +25% so the transaction is picked up in the next block
-            }
-        )
-        tx["gas"] = int(tx["gas"] * 13 // 10) + 20_000  # headroom: state can change between estimate and mining
-        signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
-        tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
+        """Signs and sends a contract write transaction using the relayer wallet.
+
+        CONCURRENCY: every user's share/open goes through the SAME relayer wallet, and every transaction
+        from one wallet needs its own, strictly increasing "nonce". Without a lock, two people acting at the
+        same moment read the same nonce and the second transaction fails ("nonce too low" / "replacement
+        transaction underpriced") - that was the random "server error" when several users were active.
+        The lock covers only choosing the nonce and broadcasting (about a second); waiting for the block
+        happens outside it, so many transactions can still be mined together."""
+        with _TX_LOCK:
+            try:
+                chain_nonce = self.w3.eth.get_transaction_count(self.relayer_account.address, "pending")
+                nonce = max(chain_nonce, self._last_nonce + 1)
+                # No hard-coded gas limit: web3 asks the node to simulate the call first. If the contract
+                # would reject it, that simulation raises with the contract's own reason BEFORE any ETH is spent.
+                tx = fn.build_transaction(
+                    {
+                        "from": self.relayer_account.address,
+                        "nonce": nonce,
+                        "gasPrice": self.w3.eth.gas_price * 5 // 4,  # +25% so it is picked up in the next block
+                    }
+                )
+                tx["gas"] = int(tx["gas"] * 13 // 10) + 20_000  # headroom: state can change between estimate and mining
+                signed = self.w3.eth.account.sign_transaction(tx, private_key=self.relayer_account.key)
+                tx_hash = self.w3.eth.send_raw_transaction(signed.raw_transaction)
+                self._last_nonce = nonce
+            except Exception:
+                self._last_nonce = -1  # unknown state: re-read the nonce from the network next time
+                raise
         receipt = self.w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120, poll_latency=0.5)
         if receipt.status != 1:
             h = tx_hash.hex()

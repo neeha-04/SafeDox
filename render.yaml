@@ -9,8 +9,8 @@ services:
     buildCommand: pip install -r requirements.txt
     # --timeout 180: sharing/opening a document writes to the blockchain and can take well over
     #   gunicorn's default 30 s, which would kill the request mid-transaction.
-    # --workers 1 --threads 8: the app keeps in-memory caches, so use one process with several threads.
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 180
+    # --workers 1 --threads 16: the app keeps in-memory caches, so use one process with several threads.
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 16 --timeout 180
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
