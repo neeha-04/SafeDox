@@ -111,7 +111,7 @@ except Exception as _e:  # never block startup on a warm-up
 
 # Bump when the web client needs newer backend routes. The page compares this
 # against its own expected value and warns if the server is out of date.
-API_VERSION = 8
+API_VERSION = 9
 
 WEB_DIR = Path(__file__).parent.parent / "web"
 
@@ -264,7 +264,7 @@ def handle_unexpected(e: Exception):
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    return jsonify({"status": "ok", "service": "SafeDox backend", "api_version": API_VERSION})
+    return jsonify({"status": "ok", "service": "SafeDox backend", "api_version": API_VERSION, "database": "postgres" if database.USE_PG else "sqlite (temporary on free hosting)"})
 
 
 @app.route("/api/register", methods=["POST"])
@@ -601,6 +601,8 @@ def inbox(address):
     try:
         chain = get_chain()
         doc_ids = _cached_inbox(chain, address)
+        hidden = database.hidden_doc_ids(address)  # documents this receiver deleted from their inbox
+        doc_ids = [i for i in doc_ids if i not in hidden]
         documents = _read_docs(chain, doc_ids)
     except BlockchainError as e:
         return error_response(f"Blockchain read failed: {e}", 502)
@@ -781,6 +783,26 @@ def erase():
         "cid": info["cid"],
         "note": "File unpinned from IPFS. The on-chain record is unchanged.",
     })
+
+
+@app.route("/api/inbox/delete", methods=["POST"])
+def inbox_delete():
+    """RECEIVER removes a document from their own inbox. Only the on-chain receiver may do this.
+    The blockchain record and the sender's Sent list are untouched.
+    body: { "doc_id": int, "requester": "0x..." }"""
+    data = request.get_json(silent=True) or {}
+    doc_id = data.get("doc_id")
+    requester = data.get("requester")
+    if doc_id is None or not requester:
+        return error_response("'doc_id' and 'requester' are required")
+    try:
+        info = get_chain().get_document_info(int(doc_id))
+    except BlockchainError as e:
+        return error_response(f"Blockchain read failed: {e}", 502)
+    if info["receiver"].lower() != requester.lower():
+        return error_response("Only the receiver can delete this from their inbox", 403)
+    database.hide_for_receiver(int(doc_id), requester)
+    return jsonify({"status": "deleted", "doc_id": int(doc_id)})
 
 
 @app.route("/api/revoke", methods=["POST"])

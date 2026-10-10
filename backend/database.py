@@ -38,6 +38,7 @@ handles this case.
 import os
 import re
 import sqlite3
+import threading
 from pathlib import Path
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -47,52 +48,146 @@ from werkzeug.security import check_password_hash, generate_password_hash
 # the database survives restarts/redeploys instead of living on the
 # container's ephemeral filesystem.
 DB_PATH = Path(os.environ.get("DB_PATH", Path(__file__).parent / "safedox.db"))
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+# PERSISTENCE: if DATABASE_URL is set (a Postgres connection string, e.g. from Neon / Supabase /
+# Render Postgres) every account and document record lives in that external database and survives
+# restarts and redeploys on ANY hosting plan. Without it we fall back to the local SQLite file,
+# which on Render's free plan is wiped whenever the service restarts (that is what made accounts vanish).
+DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+USE_PG = bool(DATABASE_URL)
+
+if USE_PG:
+    import psycopg2
+    import psycopg2.extras
+    import psycopg2.pool
+    _pool = None
+    _pool_lock = threading.Lock()
+else:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
-def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+class _PgConn:
+    """Makes a psycopg2 connection look like the sqlite3 one the rest of this file was written for."""
+
+    def __init__(self, raw):
+        self._raw = raw
+
+    def execute(self, sql, params=()):
+        cur = self._raw.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        cur.execute(sql.replace("?", "%s"), tuple(params))
+        return cur
+
+    def commit(self):
+        self._raw.commit()
+
+    def close(self):
+        # Return the connection to the pool (rolling back anything uncommitted).
+        try:
+            if not self._raw.closed:
+                self._raw.rollback()
+        except Exception:
+            pass
+        try:
+            _pool.putconn(self._raw, close=bool(self._raw.closed))
+        except Exception:
+            pass
+
+
+def _get_pool():
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            _pool = psycopg2.pool.ThreadedConnectionPool(
+                1, 10, DATABASE_URL, connect_timeout=15,
+                keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+            )
+        return _pool
+
+
+def get_connection():
+    if not USE_PG:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        return conn
+    pool = _get_pool()
+    for attempt in range(3):
+        raw = pool.getconn()
+        try:  # a pooled connection may have been dropped by the database while idle
+            with raw.cursor() as cur:
+                cur.execute("SELECT 1")
+            raw.rollback()
+            return _PgConn(raw)
+        except Exception:
+            pool.putconn(raw, close=True)
+            if attempt == 2:
+                raise
+    raise RuntimeError("database unavailable")
+
+
+def _columns(conn, table: str) -> set:
+    if USE_PG:
+        rows = conn.execute(
+            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = ?", (table,)
+        ).fetchall()
+        return {r["name"] for r in rows}
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    address        TEXT PRIMARY KEY,
+    public_key     TEXT NOT NULL,
+    username       TEXT UNIQUE,
+    password_hash  TEXT,
+    created_at     TEXT DEFAULT {NOW}
+);
+
+CREATE TABLE IF NOT EXISTS wrapped_keys (
+    doc_id        INTEGER PRIMARY KEY,
+    wrapped_key   TEXT NOT NULL,
+    filename      TEXT,
+    created_at    TEXT DEFAULT {NOW}
+);
+
+-- One row per successful open, with the on-chain transaction that spent the view.
+CREATE TABLE IF NOT EXISTS access_log (
+    id               {AUTOID},
+    doc_id           INTEGER NOT NULL,
+    tx_hash          TEXT,
+    views_remaining  INTEGER,
+    accessed_at      {BIGINT} NOT NULL
+);
+
+-- Documents a RECEIVER removed from their own inbox (the on-chain record is untouched).
+CREATE TABLE IF NOT EXISTS inbox_hidden (
+    doc_id    INTEGER NOT NULL,
+    address   TEXT NOT NULL,
+    PRIMARY KEY (doc_id, address)
+);
+"""
 
 
 def init_db() -> None:
     conn = get_connection()
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            address        TEXT PRIMARY KEY,
-            public_key     TEXT NOT NULL,
-            username       TEXT UNIQUE,
-            password_hash  TEXT,
-            created_at     TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-
-        CREATE TABLE IF NOT EXISTS wrapped_keys (
-            doc_id        INTEGER PRIMARY KEY,
-            wrapped_key   TEXT NOT NULL,
-            filename      TEXT,
-            created_at    TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-
-        -- One row per successful open, with the on-chain transaction that spent the view.
-        CREATE TABLE IF NOT EXISTS access_log (
-            id               INTEGER PRIMARY KEY AUTOINCREMENT,
-            doc_id           INTEGER NOT NULL,
-            tx_hash          TEXT,
-            views_remaining  INTEGER,
-            accessed_at      INTEGER NOT NULL
-        );
-        """
+    ddl = _SCHEMA.format(
+        NOW="(to_char(now() at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS'))" if USE_PG else "CURRENT_TIMESTAMP",
+        AUTOID="BIGSERIAL PRIMARY KEY" if USE_PG else "INTEGER PRIMARY KEY AUTOINCREMENT",
+        BIGINT="BIGINT" if USE_PG else "INTEGER",
     )
-    # Lightweight migration for anyone upgrading an existing safedox.db that
-    # predates the username/password_hash columns.
-    existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    for stmt in ddl.split(";"):
+        stmt = "\n".join(l for l in stmt.splitlines() if not l.strip().startswith("--")).strip()
+        if stmt:
+            conn.execute(stmt)
+    # Lightweight migration for anyone upgrading an existing database that
+    # predates some columns.
+    existing_columns = _columns(conn, "users")
     if "username" not in existing_columns:
         conn.execute("ALTER TABLE users ADD COLUMN username TEXT")
     if "password_hash" not in existing_columns:
         conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
-    wk_columns = {row["name"] for row in conn.execute("PRAGMA table_info(wrapped_keys)")}
+    wk_columns = _columns(conn, "wrapped_keys")
     if "allow_download" not in wk_columns:
         # 0 = view-only (the default, always). Only the sender can set 1.
         conn.execute("ALTER TABLE wrapped_keys ADD COLUMN allow_download INTEGER NOT NULL DEFAULT 0")
@@ -102,15 +197,14 @@ def init_db() -> None:
     if "share_tx" not in wk_columns:
         conn.execute("ALTER TABLE wrapped_keys ADD COLUMN share_tx TEXT")  # tx hash of shareDocument
     if "wrap_pubkey" not in wk_columns:
-        # The receiver public key the AES key was wrapped with. Lets the app tell, BEFORE a view is
-        # used, that a document is locked to a key the receiver no longer has.
+        # The receiver public key the AES key was wrapped with.
         conn.execute("ALTER TABLE wrapped_keys ADD COLUMN wrap_pubkey TEXT")
     if "erased" not in wk_columns:
         # 1 = the sender erased the file from IPFS (right to erasure). On-chain record is untouched.
         conn.execute("ALTER TABLE wrapped_keys ADD COLUMN erased INTEGER NOT NULL DEFAULT 0")
-    for col, ddl in (("sender", "TEXT"), ("receiver", "TEXT"), ("expires_at", "INTEGER")):
+    for col, ddl_t in (("sender", "TEXT"), ("receiver", "TEXT"), ("expires_at", "BIGINT" if USE_PG else "INTEGER")):
         if col not in wk_columns:
-            conn.execute(f"ALTER TABLE wrapped_keys ADD COLUMN {col} {ddl}")
+            conn.execute(f"ALTER TABLE wrapped_keys ADD COLUMN {col} {ddl_t}")
     conn.commit()
     conn.close()
 
@@ -291,8 +385,11 @@ def save_wrapped_key(doc_id: int, wrapped_key_b64: str, filename: str = "", allo
                      wrap_pubkey: str | None = None, share_tx: str | None = None) -> None:
     conn = get_connection()
     conn.execute(
-        "INSERT OR REPLACE INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at, wrap_pubkey, share_tx) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO wrapped_keys (doc_id, wrapped_key, filename, allow_download, sender, receiver, expires_at, wrap_pubkey, share_tx) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(doc_id) DO UPDATE SET wrapped_key = excluded.wrapped_key, filename = excluded.filename, "
+        "allow_download = excluded.allow_download, sender = excluded.sender, receiver = excluded.receiver, "
+        "expires_at = excluded.expires_at, wrap_pubkey = excluded.wrap_pubkey, share_tx = excluded.share_tx, erased = 0",
         (doc_id, wrapped_key_b64, filename, 1 if allow_download else 0, sender.lower(), receiver.lower(), expires_at, wrap_pubkey, share_tx),
     )
     conn.commit()
@@ -405,3 +502,21 @@ def get_sent_doc_ids(sender_address: str) -> list[int]:
     ).fetchall()
     conn.close()
     return [r["doc_id"] for r in rows]
+
+
+def hide_for_receiver(doc_id: int, address: str) -> None:
+    """Receiver removes a document from their own inbox (does not touch the chain or the sender's copy)."""
+    conn = get_connection()
+    conn.execute(
+        "INSERT INTO inbox_hidden (doc_id, address) VALUES (?, ?) ON CONFLICT(doc_id, address) DO NOTHING",
+        (int(doc_id), address.lower()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def hidden_doc_ids(address: str) -> set:
+    conn = get_connection()
+    rows = conn.execute("SELECT doc_id FROM inbox_hidden WHERE address = ?", (address.lower(),)).fetchall()
+    conn.close()
+    return {r["doc_id"] for r in rows}

@@ -96,6 +96,11 @@ class Api {
     await _post('/api/revoke', {'doc_id': docId, 'requester': address}, t: const Duration(minutes: 2));
   }
 
+  /// Receiver removes a document from their own inbox (chain record and sender's copy untouched).
+  Future<void> deleteFromInbox(int docId, String address) async {
+    await _post('/api/inbox/delete', {'doc_id': docId, 'requester': address});
+  }
+
   Future<void> erase(int docId, String address) async {
     await _post('/api/erase', {'doc_id': docId, 'requester': address}, t: const Duration(minutes: 2));
   }

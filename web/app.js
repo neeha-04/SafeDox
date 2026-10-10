@@ -213,7 +213,7 @@ const FEATURES = {
   changePassword: true, // Settings > Change password
 };
 
-const EXPECTED_API_VERSION = 8;
+const EXPECTED_API_VERSION = 9;
 
 /** Warns on screen if the running Flask server is older than this web client. */
 async function checkBackendVersion() {
@@ -716,7 +716,27 @@ function paintInbox() {
         <p class="doc-title">${isNew ? '<span class="new-pill">New</span>' : ''}${escapeHtml(name)}</p>
         <div class="doc-meta"><span class="from">from <b>${from}</b></span><span>${timeAgo(doc.timestamp)}</span>${accessBadge}${expiryNote}</div>
       </div>
-      <div class="doc-side">${pips}<span class="doc-status ${state}">${label}</span></div>`;
+      <div class="doc-side">${pips}<span class="doc-status ${state}">${label}</span>
+        <button class="btn ghost sm icon-only inbox-del" title="Delete from my inbox" aria-label="Delete from my inbox">${ico('trash')}</button></div>`;
+    card.querySelector('.inbox-del').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openModal(`
+        <h2>Delete from your inbox?</h2>
+        <p><b>${escapeHtml(name)}</b> will be removed from your inbox. The sender and the on-chain record are not affected.${downloadedIds.has(doc.doc_id) ? ' Your offline copy in Downloads stays until you delete it there.' : ''}</p>
+        <div class="modal-actions"><button class="btn secondary" id="m-cancel">Cancel</button><button class="btn danger" id="m-ok">Delete</button></div>`);
+      $('m-cancel').onclick = closeModal;
+      $('m-ok').onclick = async () => {
+        try {
+          await api.deleteFromInbox(doc.doc_id, identity.address);
+          closeModal();
+          toast('Removed from your inbox');
+          loadInbox();
+        } catch (e) {
+          openModal(`<h2>Could not delete</h2><p>${escapeHtml(e.message)}</p><div class="modal-actions"><button class="btn secondary" id="m-close">Close</button></div>`);
+          $('m-close').onclick = closeModal;
+        }
+      };
+    });
     if (state === 'active') card.addEventListener('click', () => (downloadedIds.has(doc.doc_id) ? switchTab('downloads') : openConfirmModal(doc)));
     if (state === 'oldkey') card.addEventListener('click', () => openOldKeyModal(doc));
     list.appendChild(card);
@@ -1833,8 +1853,8 @@ async function loadDownloads() {
     card.className = 'doc-card clickable';
     card.innerHTML = `${fileIconHtml(r.filename)}
       <div class="doc-info"><p class="doc-title">${escapeHtml(r.filename)}</p>
-        <div class="doc-meta"><span class="from">from <b>${escapeHtml(r.from)}</b></span>${deadlineNote(r.deadline)}<span class="badge viewonly">${ico('eye')}Offline · no views used</span></div></div>
-      <div class="doc-side"><button class="btn secondary dl-open">Open</button> <button class="btn secondary dl-del">Delete</button></div>`;
+        <div class="doc-meta"><span class="from">from <b>${escapeHtml(r.from)}</b></span>${deadlineNote(r.deadline)}<span class="badge viewonly">${ico('eye')}Offline</span></div></div>
+      <div class="doc-side dl-side"><button class="btn secondary sm dl-open">Open</button><button class="btn ghost sm dl-del">Delete</button></div>`;
     card.addEventListener('click', () => openDownload(r));
     card.querySelector('.dl-del').addEventListener('click', async (ev) => {
       ev.stopPropagation();

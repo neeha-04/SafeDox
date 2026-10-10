@@ -10,11 +10,15 @@ or the installable web app. Everything below is one-time setup.
 - **Commit everything before pushing.** `app/`, `.github/`, `web/download.html` and this file are new — run
   `git add -A && git commit -m "SafeDox app" && git push` and check they show up on GitHub (the Actions tab must list *Build Android APK*).
 
-## 1. Render needs a paid plan for this app (important)
-SafeDox stores accounts and document records in a SQLite file. Render's **free** plan has no persistent disk,
-so that file is wiped on every restart/redeploy and **all accounts would disappear**. `render.yaml` therefore
-uses the `starter` plan with a 1 GB disk (about $7/month). If you must stay on free, expect to re-register
-after each restart, or move `database.py` to Postgres first.
+## 1. Database (important: this is what keeps accounts from disappearing)
+Render's free web service has no permanent disk, so the old SQLite file was wiped on every restart and **all accounts
+vanished**. SafeDox now stores everything in an external **Postgres** database when `DATABASE_URL` is set.
+1. Create a free Postgres database at https://neon.tech (or Supabase). Copy its connection string
+   (looks like `postgresql://user:pass@host/dbname?sslmode=require`).
+2. In Render → your service → **Environment** → add `DATABASE_URL` = that string → Save (it redeploys).
+3. Check `https://YOUR-APP.onrender.com/api/health`: it should say `"database": "postgres"`.
+Register once after this; from then on accounts and files stay, no matter how often Render restarts.
+(Avoid Render's own free Postgres: it is deleted after 30 days.)
 
 ## 2. Create the Render service
 1. Render dashboard → **New → Blueprint** → pick your repo (it reads `render.yaml`).

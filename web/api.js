@@ -185,6 +185,16 @@ export class Api {
     return this._handle(res);
   }
 
+  /** Receiver removes a document from their own inbox (on-chain record and sender's copy untouched). */
+  async deleteFromInbox(docId, requester) {
+    const res = await fetch(`${this.baseUrl}/api/inbox/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doc_id: docId, requester }),
+    });
+    return this._handle(res);
+  }
+
   async revokeDocument(docId, requester) {
     const res = await fetch(`${this.baseUrl}/api/revoke`, {
       method: 'POST',

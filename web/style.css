@@ -786,3 +786,16 @@ body.lp-open { overflow: hidden; }
 .install-pill:hover { background: linear-gradient(135deg, #7c6cff, #4f7cff); border-color: transparent; }
 .lp h1 { background: linear-gradient(120deg, var(--text) 35%, var(--accent) 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .lp-card:hover, .lp-step.on { box-shadow: 0 10px 30px rgba(108,92,231,.16); }
+
+/* Downloads tab + inbox delete: compact buttons that fit small screens */
+.dl-side { flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0; }
+.dl-side .btn.sm { padding: 6px 12px; font-size: 12.5px; min-height: 34px; line-height: 1.2; }
+.btn.icon-only { padding: 6px 9px; min-height: 34px; line-height: 1; }
+.btn.icon-only [data-icon], .btn.icon-only svg { width: 15px; height: 15px; }
+.doc-meta .badge { max-width: 100%; white-space: normal; }
+@media (max-width: 640px) {
+  .doc-card { gap: 12px; padding: 14px; }
+  .dl-side { width: 100%; justify-content: flex-end; }
+  .dl-side .btn.sm { flex: 0 0 auto; }
+  .doc-card .doc-side .btn.icon-only { margin-left: auto; }
+}

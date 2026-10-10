@@ -2,9 +2,9 @@ services:
   - type: web
     name: safedox
     runtime: python
-    # A persistent disk (needed so accounts and documents survive restarts and redeploys)
-    # is only available on paid plans. On the free plan the SQLite file is wiped on every restart.
-    plan: starter
+    # Accounts and documents are stored in an EXTERNAL Postgres database (DATABASE_URL below), so they
+    # survive restarts and redeploys even on the free plan. No Render disk is needed.
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     # --timeout 180: sharing/opening a document writes to the blockchain and can take well over
@@ -28,9 +28,5 @@ services:
         sync: false
       - key: RELAYER_PRIVATE_KEY
         sync: false
-      - key: DB_PATH
-        value: /opt/render/project/src/backend/data/safedox.db
-    disk:
-      name: safedox-data
-      mountPath: /opt/render/project/src/backend/data
-      sizeGB: 1
+      - key: DATABASE_URL
+        sync: false

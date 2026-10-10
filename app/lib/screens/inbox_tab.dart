@@ -173,6 +173,22 @@ class _InboxTabState extends State<InboxTab> {
     }
   }
 
+  Future<void> deleteDoc(Map<String, dynamic> d) async {
+    final ok = await confirm(context,
+        title: 'Delete from your inbox?',
+        body: 'It will be removed from your inbox. The sender and the on-chain record are not affected.',
+        yes: 'Delete',
+        danger: true);
+    if (!ok) return;
+    try {
+      await Session.api.deleteFromInbox(d['doc_id'] as int, Session.address);
+      if (mounted) toast(context, 'Removed from your inbox');
+      load();
+    } catch (e) {
+      if (mounted) toast(context, cleanError(e));
+    }
+  }
+
   Tone _toneFor(String why) => (why == 'Erased by sender' || why == 'Revoked by sender') ? Tone.danger : Tone.warn;
 
   @override
@@ -253,6 +269,12 @@ class _InboxTabState extends State<InboxTab> {
                           dim: dim,
                           accent: isSaved ? kOk : (why != null ? toneColor(_toneFor(why)) : kAccent),
                           onTap: () => open(d),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            tooltip: 'Delete from inbox',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => deleteDoc(d),
+                          ),
                         ),
                       );
                     },
