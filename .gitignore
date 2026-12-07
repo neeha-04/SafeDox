@@ -22,3 +22,6 @@ app/pubspec.lock
 
 # OS
 .DS_Store
+
+.vscode/
+.dart_tool/

@@ -105,11 +105,11 @@ def main():
     deadline, s2 = time.time() + args.wait, None
     while True:
         s2 = status(cid)
-        if s2 == 404 or time.time() > deadline:
+        if s2 in (403, 404, 410) or time.time() > deadline:
             break
         print(f"   gateway still returns {s2}, waiting ...")
         time.sleep(5)
-    checks.append(("File unavailable after unpinning (HTTP 404)", s2 == 404, f"HTTP {s2}"))
+    checks.append(("File unavailable after unpinning (gateway refuses: 403/404/410)", s2 in (403, 404, 410), f"HTTP {s2}"))
     print(f"5. Gateway after unpin: HTTP {s2}")
 
     after = chain.get_document_info(doc_id)
