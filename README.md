@@ -4,7 +4,7 @@
 
 SafeDox lets a sender share a PDF or Word document so that only the chosen receiver can open it, only a fixed number of times, and only until it expires. The file is encrypted in the sender's browser or phone before it leaves the device. The server and IPFS only ever see ciphertext. The view limit and revocation are enforced by a smart contract on the Ethereum Sepolia test network.
 
-Final-year project (2025–26), Dept. of Information Science / CSE (IC), K.S. Institute of Technology, Bengaluru, affiliated to VTU.
+Final-year project (2025–26), Dept. of COmputer Science and ENgineering (IoT, Cyberecurity including Bloackchain Technology), K.S. Institute of Technology, Bengaluru, affiliated to VTU.
 The project won **2nd place at the KSIT project exhibition (31 Oct 2026)**.
 
 **Team:** Neeharika S (team lead), Badareesh P, CS Jeevan Setty, Poorvi P
