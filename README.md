@@ -64,6 +64,7 @@ Key design points:
 
 Python 3.11 · Flask · web3.py · Solidity 0.8.19 · Ethereum Sepolia · IPFS via Pinata · PostgreSQL (Neon) · JavaScript (Web Crypto API) · Flutter / Dart · Render (hosting) · GitHub Actions
 
+
 ## Run it locally
 
 You need: Python 3.11+, a Pinata account (free tier), a Sepolia RPC URL (Alchemy or Infura), a deployed contract address and a funded Sepolia wallet for the relayer.
