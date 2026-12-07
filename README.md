@@ -4,29 +4,39 @@
 
 SafeDox lets a sender share a PDF or Word document so that only the chosen receiver can open it, only a fixed number of times, and only until it expires. The file is encrypted in the sender's browser or phone before it leaves the device. The server and IPFS only ever see ciphertext. The view limit and revocation are enforced by a smart contract on the Ethereum Sepolia test network.
 
-Final-year project (2025–26), K.S. Institute of Technology, Bengaluru, affiliated to VTU.
+Final-year project (2025–26), Dept. of Information Science / CSE (IC), K.S. Institute of Technology, Bengaluru, affiliated to VTU.
 The project won **2nd place at the KSIT project exhibition (31 Oct 2026)**.
 
 **Team:** Neeharika S (team lead), Badareesh P, CS Jeevan Setty, Poorvi P
-
-Live app: `https://<your-app>.onrender.com` · Android app: `https://<your-app>.onrender.com/download`
 
 ---
 
 ## How it works
 
-```
-Sender (browser / Android)                 Backend (Flask)          IPFS (Pinata)      Sepolia contract
- 1. encrypt file with a fresh AES-256-GCM key
- 2. wrap that key for the receiver (ECDH P-256 + HKDF-SHA256)
- 3. send ciphertext + wrapped key  ------>  pin ciphertext  ------>  stores file, returns CID
-                                            record CID, receiver, view limit  ----------------->  share
-Receiver
- 4. open request  ------------------------> check expiry / erase status
-                                            read the record  <-------------------------------------  views left?
-                                            fetch file, recompute CID locally, compare with chain CID
-                                            only if everything matches: spend one view  ----------->  access
- 5. receives ciphertext + wrapped key, decrypts on the device, views in the SafeDox viewer
+**Sharing:** the sender's device encrypts the file and wraps the key for the receiver. The backend pins only the ciphertext on IPFS and records the CID, receiver and view limit on the Sepolia contract.
+**Opening:** the backend verifies everything first and spends a view only if all checks pass. The receiver then decrypts the file on their own device.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor S as Sender
+    participant B as Backend (Flask)
+    participant I as IPFS (Pinata)
+    participant C as Sepolia contract
+    actor R as Receiver
+    Note over S: Encrypt file with AES-256-GCM, wrap the key for the receiver
+    S->>B: Ciphertext, wrapped key, receiver, view limit
+    B->>I: Pin ciphertext
+    I-->>B: CID
+    B->>C: Record CID, receiver, view limit
+    R->>B: Open request
+    B->>B: Check expiry and erase status
+    B->>C: Read record, views left?
+    B->>I: Fetch ciphertext
+    B->>B: Recompute CID and compare with on-chain CID
+    B->>C: Spend one view, only if every check passed
+    B-->>R: Ciphertext and wrapped key
+    Note over R: Decrypt on the device, view in the SafeDox viewer
 ```
 
 Key design points:
@@ -58,7 +68,7 @@ Python 3.11 · Flask · web3.py · Solidity 0.8.19 · Ethereum Sepolia · IPFS v
 You need: Python 3.11+, a Pinata account (free tier), a Sepolia RPC URL (Alchemy or Infura), a deployed contract address and a funded Sepolia wallet for the relayer.
 
 ```bash
-git clone https://github.com/neeha-04/SafeDox.git
+git clone https://github.com/<your-username>/SafeDox.git
 cd SafeDox/backend
 pip install -r requirements.txt
 cp .env.example .env        # then fill in your own values
